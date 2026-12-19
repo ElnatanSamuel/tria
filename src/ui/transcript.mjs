@@ -1,3 +1,4 @@
+import { commandPreview } from "./approval.mjs";
 import chalk from "chalk";
 import wrap from "wrap-ansi";
 import { stripVTControlCharacters as stripAnsi } from "node:util";
@@ -51,7 +52,10 @@ export function transcript({
           )
         : items.filter((s) => s.lines?.length);
     for (const step of shown) {
-      const detail = activityDetail(step, safe);
+      const detail =
+        !expanded && step.title === "Running command"
+          ? safe(commandPreview(String(step.detail || "")))
+          : activityDetail(step, safe);
       if (step.title === "Progress") {
         write(chalk.dim("│ ") + safe(step.detail), 2);
         continue;

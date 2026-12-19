@@ -21,9 +21,9 @@ export function receive(file) {
   owned.add(item.f);
   return item;
 }
-export function paste() {
+export function paste(allowText = false) {
   if (process.platform !== "darwin")
-    throw Error("On this platform use tria --window and paste there.");
+    throw Error("Use /attach followed by an image or audio path.");
   const file = path.join(spool, "clipboard-" + Date.now() + ".png");
   const script = `ObjC.import('AppKit')
  function run(args){
@@ -35,6 +35,10 @@ export function paste() {
  }
  const png=pb.dataForType("public.png")
  if(png && png.writeToFileAtomically(args[0],true))return "SAVED"
+ if(args[1]==="text" && !pb.dataForType("public.tiff")){
+   const text=pb.stringForType("public.utf8-plain-text")
+   if(text) return "TEXT:"+JSON.stringify(ObjC.unwrap(text))
+ }
  const img=$.NSImage.alloc.initWithPasteboard(pb)
  if(!img || !img.isValid)throw Error("Copy an image first.")
  const tiff=img.TIFFRepresentation
@@ -47,13 +51,14 @@ export function paste() {
  }`;
   const out = execFileSync(
     "/usr/bin/osascript",
-    ["-l", "JavaScript", "-e", script, file],
+    ["-l", "JavaScript", "-e", script, file, allowText ? "text" : "image"],
     {
       encoding: "utf8",
       timeout: 10000,
       stdio: ["ignore", "pipe", "pipe"],
     },
   ).trim();
+  if (allowText && out.startsWith("TEXT:")) return JSON.parse(out.slice(5));
   if (out.startsWith("FILE:")) return attach(out.slice(5));
   return receive(file);
 }

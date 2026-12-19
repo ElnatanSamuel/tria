@@ -165,7 +165,7 @@ import { checkpoint } from "../src/core/checkpoint.mjs";
 import { cycle, primary } from "../src/core/controls.mjs";
 import { execFileSync } from "node:child_process";
 test("mode cycling excludes unrestricted access and follows provider support", () => {
-  assert.equal(primary.length, 7);
+  assert.ok(primary.includes("attach"));
   assert.equal(cycle("codex", "auto"), "manual");
   assert.equal(cycle("gemini", "edits"), "manual");
   assert.equal(cycle("agy", "manual"), "plan");
@@ -236,7 +236,8 @@ import { slashMatches, moveSelection } from "../src/core/controls.mjs";
 import { commands, settingsCommands } from "../src/core/tools.mjs";
 test("slash picker opens immediately, filters, wraps, and excludes settings", () => {
   const names = slashMatches("/", commands);
-  assert.equal(names.length, 7);
+  assert.equal(names.length, 8);
+  assert.ok(names.includes("attach"));
   assert.ok(!names.includes("skills"));
   assert.ok(names.includes("workflow"));
   for (const k of Object.keys(settingsCommands)) {

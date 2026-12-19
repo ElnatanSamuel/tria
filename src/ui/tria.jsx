@@ -19,7 +19,7 @@ import {
   moveSelection,
 } from "../core/controls.mjs";
 import { fileURLToPath } from "node:url";
-import Dialog from "./Dialog.mjs";
+import Dialog, { dialogLayout } from "./Dialog.mjs";
 import { openGoogle } from "../agents/setup.mjs";
 import { modes, supported, cliFlags } from "../agents/interaction.mjs";
 import { runWorkflow, nativeKey } from "../core/workflow.mjs";
@@ -288,22 +288,28 @@ function App() {
     index(0);
     show({ title, items, choose });
   };
+  const dialogs = React.useRef([]);
   function ask(spec) {
-    if (spec.details) add("Permission request", spec.details);
+    const queue = dialogs.current;
     return new Promise((resolve, reject) => {
-      const signal = controller?.signal;
+      const owner = controller;
+      const signal = owner?.signal;
       const abort = () => finish(null);
       function finish(value) {
         signal?.removeEventListener("abort", abort);
-        openDialog(null);
+        const position = queue.findIndex((entry) => entry.finish === finish);
+        if (position < 0) return;
+        queue.splice(position, 1);
+        if (!position) openDialog(queue[0] ?? null);
         if (value === null) {
           reject(Error("Cancelled. No further steps will run."));
-          controller?.abort();
+          owner?.abort();
         } else resolve(value);
       }
+      queue.push({ ...spec, key: ++seq, finish });
       if (signal?.aborted) return finish(null);
       signal?.addEventListener("abort", abort, { once: true });
-      openDialog({ ...spec, key: ++seq, finish });
+      if (queue.length === 1) openDialog(queue[0]);
     });
   }
   const switchTo = (a) => {
@@ -412,6 +418,50 @@ function App() {
       (_, i) => void submit("/" + names[i], true),
     );
   }
+  function removeFile(i) {
+    if (!files[i]) return;
+    const rest = files.filter((_, n) => n !== i);
+    if (!rest.some((item) => item.f === files[i].f)) discard([files[i]]);
+    queue(rest);
+  }
+  function pasteImage(allowText = false) {
+    try {
+      const item = paste(allowText);
+      if (typeof item === "string") return item;
+      enqueue(item);
+    } catch (e) {
+      add(
+        "Clipboard",
+        e.message.includes("Copy an image first")
+          ? "Copy an image or choose a file with Ctrl+A."
+          : e.message,
+      );
+    }
+    return "";
+  }
+  function attachments() {
+    const choices = [
+      ["Choose image or audio from files…", pickFile],
+      ...(process.platform === "darwin"
+        ? [["Paste image from clipboard", () => pasteImage()]]
+        : []),
+      ...files.map(({ f }, i) => [
+        "Remove " + (i + 1) + " · " + path.basename(f),
+        () => removeFile(i),
+      ]),
+    ];
+    pick(
+      "Attachments",
+      choices.map(([name]) => name),
+      (_, i) => choices[i][1](),
+    );
+  }
+  function toggleMouse(enabled) {
+    db.mouseScroll = enabled;
+    save();
+    process.stdout.write(mouseMode(enabled));
+    redraw((n) => n + 1);
+  }
   function pickFile() {
     if (process.platform !== "darwin") {
       set("/attach ");
@@ -448,127 +498,127 @@ function App() {
       add("Clipboard", e.message);
     }
   }
-  useInput((s, k) => {
-    if (k.ctrl && s === "y" && !dialog) {
-      copy("answer");
-      return;
-    }
-    if (k.ctrl && s === "c") {
-      controller?.abort();
-      app.exit();
-      return;
-    }
-    if (k.ctrl && s === "t") {
-      setExpanded((v) => !v);
-      setScrollOffset(0);
-      return;
-    }
-    const wheel = s.match(/\x1b?\[<(\d+);\d+;\d+[mM]/);
-    if (wheel) {
-      const code = Number(wheel[1]);
-      if (code === 64) setScrollOffset((o) => o + 3);
-      else if (code === 65) setScrollOffset((o) => Math.max(0, o - 3));
-      return;
-    }
-    if (k.pageUp) {
-      setScrollOffset((o) => o + Math.max(4, size.rows - 10));
-      return;
-    }
-    if (k.pageDown) {
-      setScrollOffset((o) => Math.max(0, o - Math.max(4, size.rows - 10)));
-      return;
-    }
-    if (dialog) return;
-    if (busy) {
-      if (k.escape) {
+  // Keep one listener attached across prompt swaps and spinner redraws.
+  function scrollChat(delta) {
+    setScrollOffset((o) =>
+      Math.max(0, Math.min(maxScroll, Math.min(o, maxScroll) + delta)),
+    );
+  }
+  const dialogInput = React.useRef(null);
+  const keyboard = React.useRef(null);
+  useInput(React.useCallback((s, k) => keyboard.current?.(s, k), []));
+  React.useLayoutEffect(() => {
+    keyboard.current = (s, k) => {
+      if (k.ctrl && s === "y" && !dialog) {
+        copy("answer");
+        return;
+      }
+      if (k.ctrl && s === "c") {
         controller?.abort();
+        app.exit();
+        return;
+      }
+      if (k.ctrl && s === "b") return toggleMouse(!db.mouseScroll);
+      const wheel = s.match(/^\x1b?\[<(64|65);\d+;\d+M$/);
+      if (wheel) {
+        scrollChat(wheel[1] === "64" ? 3 : -3);
+        return;
+      }
+      const modal = dialogs.current.length || dialog;
+      const chatPage = modal && k.ctrl && (s === "p" || s === "n");
+      if (chatPage || ((k.pageUp || k.pageDown) && !modal)) {
+        scrollChat(
+          (k.pageUp || s === "p" ? 1 : -1) * Math.max(1, viewRows - 1),
+        );
+        return;
+      }
+      if (modal) {
+        if (dialog && dialog === dialogs.current[0])
+          dialogInput.current?.(s, k);
+        return;
+      }
+      if (k.ctrl && s === "t") {
+        setExpanded((v) => !v);
+        setScrollOffset(0);
+        return;
+      }
+      if (busy) {
+        if (k.escape) {
+          controller?.abort();
+          return;
+        }
+        if (suggestions.length && (k.upArrow || k.downArrow)) {
+          selectCommand((i) =>
+            moveSelection(i, k.upArrow ? -1 : 1, suggestions.length),
+          );
+        }
+        return;
+      }
+      if (menu) {
+        if (k.escape) {
+          menu.cancel?.();
+          show(null);
+        }
+        if (k.upArrow || k.downArrow)
+          index(
+            (idx + (k.upArrow ? -1 : 1) + menu.items.length) %
+              menu.items.length,
+          );
+        if (k.return) {
+          show(null);
+          menu.choose(menu.items[idx], idx);
+        }
         return;
       }
       if (suggestions.length && (k.upArrow || k.downArrow)) {
         selectCommand((i) =>
           moveSelection(i, k.upArrow ? -1 : 1, suggestions.length),
         );
-      }
-      return;
-    }
-    if (menu) {
-      if (k.escape) {
-        menu.cancel?.();
-        show(null);
-      }
-      if (k.upArrow || k.downArrow)
-        index(
-          (idx + (k.upArrow ? -1 : 1) + menu.items.length) % menu.items.length,
-        );
-      if (k.return) {
-        show(null);
-        menu.choose(menu.items[idx], idx);
-      }
-      return;
-    }
-    if (suggestions.length && (k.upArrow || k.downArrow)) {
-      selectCommand((i) =>
-        moveSelection(i, k.upArrow ? -1 : 1, suggestions.length),
-      );
-      return;
-    }
-    if (
-      (k.ctrl && (s === "v" || s === "V")) ||
-      (k.super && (s === "v" || s === "V")) ||
-      s === "\x16" ||
-      s === "\x1b[118;5u" ||
-      s === "\x1b[86;5u" ||
-      s === "\x1b[118;9u" ||
-      s === "\x1b[86;9u"
-    ) {
-      try {
-        enqueue(paste());
-      } catch (e) {
-        const msg = e?.stderr?.toString().trim() || e?.message || "";
-        add(
-          "Clipboard",
-          msg.includes("Copy an image first")
-            ? "Copy an image first, or use /attach to choose a file."
-            : msg || "Copy an image first, or use /attach to choose a file.",
-        );
-      }
-      return;
-    }
-    if (k.ctrl && s === "e") {
-      const last = [...log]
-        .reverse()
-        .flatMap((l) => [...(l.steps || [])].reverse())
-        .find((s) => ["File changed", "Reading file"].includes(s.title));
-      void openEditor(
-        showFiles
-          ? touchedFiles[fileIdx]?.path
-          : files.at(-1)?.f || last?.detail,
-      ).catch((e) => add("Editor", advice(e)));
-      return;
-    }
-    if ((k.ctrl && (s === "o" || s === "O")) || s === "\x0f") {
-      toggleFiles((open) => !open);
-      return;
-    }
-    if (showFiles && !menu && !suggestions.length && !draft) {
-      if (k.escape || k.return) {
-        toggleFiles(false);
         return;
       }
-      if ((k.upArrow || k.downArrow) && touchedFiles.length) {
-        setFileIdx((i) =>
-          moveSelection(i, k.upArrow ? -1 : 1, touchedFiles.length),
-        );
+      if (k.ctrl && s === "a") return attachments();
+      if (k.backspace && !draft && files.length)
+        return removeFile(files.length - 1);
+      if ((k.ctrl && s.toLowerCase() === "v") || s === "\x16") {
+        pasteImage();
         return;
       }
-    }
-    if ((k.tab && k.shift) || s === "\x1b[Z" || s === "\x1b[9;2u") {
-      changeMode((current) => cycle(agent, current));
-      return;
-    }
-    if (k.tab) return actions();
-    if (k.ctrl && s === "g") chooseAgent();
-    if (k.ctrl && s === "p") void submit("/model", true);
+      if (k.ctrl && s === "e") {
+        const last = [...log]
+          .reverse()
+          .flatMap((l) => [...(l.steps || [])].reverse())
+          .find((s) => ["File changed", "Reading file"].includes(s.title));
+        void openEditor(
+          showFiles
+            ? touchedFiles[fileIdx]?.path
+            : files.at(-1)?.f || last?.detail,
+        ).catch((e) => add("Editor", advice(e)));
+        return;
+      }
+      if ((k.ctrl && (s === "o" || s === "O")) || s === "\x0f") {
+        toggleFiles((open) => !open);
+        return;
+      }
+      if (showFiles && !menu && !suggestions.length && !draft) {
+        if (k.escape || k.return) {
+          toggleFiles(false);
+          return;
+        }
+        if ((k.upArrow || k.downArrow) && touchedFiles.length) {
+          setFileIdx((i) =>
+            moveSelection(i, k.upArrow ? -1 : 1, touchedFiles.length),
+          );
+          return;
+        }
+      }
+      if ((k.tab && k.shift) || s === "\x1b[Z" || s === "\x1b[9;2u") {
+        changeMode((current) => cycle(agent, current));
+        return;
+      }
+      if (k.tab) return actions();
+      if (k.ctrl && s === "g") chooseAgent();
+      if (k.ctrl && s === "p") void submit("/model", true);
+    };
   });
   function chooseAgent() {
     pick(
@@ -613,9 +663,7 @@ function App() {
       if (cmd === "/mouse") {
         if (arg && !["scroll", "select"].includes(arg))
           return add("Mouse", "Use /mouse scroll or /mouse select.");
-        db.mouseScroll = arg ? arg === "scroll" : db.mouseScroll === false;
-        save();
-        process.stdout.write(mouseMode(db.mouseScroll));
+        toggleMouse(arg ? arg === "scroll" : !db.mouseScroll);
         return add(
           "Mouse",
           db.mouseScroll
@@ -974,7 +1022,7 @@ function App() {
           (_, i) => apply(Object.keys(themes)[i]),
         );
       }
-      if (cmd === "/attach" && !arg) return pickFile();
+      if (cmd === "/attach" && !arg) return attachments();
       if (cmd === "/effort")
         return await chooseModel(
           db.choices[agent] || "default",
@@ -1497,6 +1545,7 @@ function App() {
   const welcomeModels =
     loadedModelsLabel +
     (skillNames.length ? "  ·  " + skillNames.length + " skills" : "");
+  const dialogRows = Math.max(7, Math.min(18, size.rows - files.length - 10));
   const chromeRows =
     4 +
     files.length +
@@ -1506,7 +1555,7 @@ function App() {
     (!dialog && !menu && suggestions.length
       ? Math.min(page, suggestions.length) + 1
       : 0) +
-    (dialog ? 6 : 0);
+    (dialog ? dialogLayout(dialog, size.cols - 6, dialogRows).used : 0);
   const viewRows = Math.max(4, size.rows - chromeRows);
   const paneWidth = showFiles
     ? Math.min(48, Math.max(28, Math.floor(size.cols * 0.38)))
@@ -1516,7 +1565,9 @@ function App() {
       transcript({
         log,
         live: dialog
-          ? ""
+          ? live === "Working…"
+            ? ""
+            : live
           : startedAt &&
               busy &&
               !liveSteps.length &&
@@ -1594,12 +1645,23 @@ function App() {
             <Text key={i} color="yellow">
               ＋ {fileLink(x.f, safe(path.basename(x.f)))} · {x.type}
               {i === files.length - 1 && (
-                <Text dimColor> (/clear files to remove)</Text>
+                <Text dimColor> · ⌫ remove last · Ctrl+A manage</Text>
               )}
             </Text>
           ))}
           {dialog ? (
-            <Dialog key={dialog.key} request={dialog} color={mint} />
+            <Dialog
+              key={dialog.key}
+              ref={dialogInput}
+              request={dialog}
+              color={mint}
+              width={size.cols - 6}
+              rows={dialogRows}
+              wheelMode={!!db.mouseScroll}
+              pageChat={(up) =>
+                scrollChat((up ? 1 : -1) * Math.max(1, viewRows - 1))
+              }
+            />
           ) : menu ? (
             <>
               <Text bold>{menu.title}</Text>
@@ -1649,6 +1711,23 @@ function App() {
                 </Text>
                 <TextInput
                   value={draft}
+                  onPasteCommand={
+                    !busy && process.platform === "darwin"
+                      ? () => pasteImage(true)
+                      : undefined
+                  }
+                  onMediaPath={
+                    !busy
+                      ? (file) => {
+                          try {
+                            enqueue(attach(file));
+                            return true;
+                          } catch {
+                            return false;
+                          }
+                        }
+                      : undefined
+                  }
                   history={sentHistory}
                   browsingCommands={suggestions.length > 0}
                   onChange={(v) => {
@@ -1668,7 +1747,8 @@ function App() {
                   placeholder={
                     busy
                       ? "Type to queue next message…"
-                      : "Ask anything… (/ for commands)"
+                      : "Ask anything…  / commands · Ctrl+A attach · Ctrl+B " +
+                        (db.mouseScroll ? "select" : "wheel")
                   }
                 />
               </Box>
@@ -1755,7 +1835,7 @@ else if (process.argv[2] === "--usage") {
 else {
   const enterShell = () =>
     process.stdout.write(
-      "\x1b[?1049h" + mouseMode(db.mouseScroll !== false) + "\x1b[2J\x1b[H",
+      "\x1b[?1049h" + mouseMode(db.mouseScroll === true) + "\x1b[2J\x1b[H",
     );
   const leaveShell = () =>
     process.stdout.write("\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l");

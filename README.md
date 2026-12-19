@@ -48,9 +48,11 @@ Launch `tria` in your project. Run `/doctor` to check installed CLIs. Native MCP
 | --- | --- |
 | `/` | Browse commands and auto-loaded local skills (highlighted in amber). Selecting a skill inserts `/<skill> ` so you can add context before running it. |
 | `↑` and `↓` | Recall prompts from this chat (only arrow keys recall history; arrows navigate while `/` picker or menus are open). |
-| Trackpad / wheel | Scrolls the chat pane directly (enabled by default). Hold `Option`/`Shift` and drag to copy, or run `/mouse select` for plain drag selection (`/mouse scroll` to re-enable wheel scrolling). |
+| Trackpad / wheel | Drag to highlight and use ⌘C on macOS by default. Ctrl+B switches between selection and wheel scrolling, even during a question. You can also use `/mouse select` or `/mouse scroll`. |
 | `Cmd+Backspace` / `Ctrl+U` | Clear the entire input line. |
-| `Ctrl+V` | Attach a clipboard image on macOS (or drag an image file path into the window). |
+| `PgUp/PgDn` | Scroll chat or long question details. During questions, `Ctrl+P/N` always scrolls chat. Arrows select answers. |
+| `⌘V` | Paste text or a media file path. For clipboard images, use ⌘V if the terminal forwards the shortcut, or choose Paste image in the attachment menu on macOS. |
+| `Ctrl+A` or `/attach` | Choose a file, paste an image, or remove a specific attachment. Backspace on an empty input removes the last one. |
 | `/clear files` | Remove attached images without clearing your chat. |
 | `Shift+Tab` | Cycle supported permission modes (`mode: <current>` in the footer), skipping Full Access. |
 | `Ctrl+O` / `/files` | Toggle the touched-files diff pane (remembered across restarts). |

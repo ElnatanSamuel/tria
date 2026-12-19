@@ -3,6 +3,7 @@ export const primary = [
   "agent",
   "models",
   "workflow",
+  "attach",
   "usage",
   "resume",
   "clear",

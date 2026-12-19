@@ -2,6 +2,9 @@ import React, { useRef, useState } from "react";
 import { Text, useInput } from "ink";
 export default function Prompt({
   value,
+  placeholder,
+  onPasteCommand,
+  onMediaPath,
   onChange,
   onSubmit,
   history = [],
@@ -22,6 +25,23 @@ export default function Prompt({
   }
   last.current = value;
   useInput((s, k) => {
+    if (
+      (k.super && s.toLowerCase() === "v") ||
+      /^(?:\x1b)?\[(?:118|86);9u$/.test(s)
+    ) {
+      s = onPasteCommand?.();
+      if (!s) return;
+      k = {};
+    }
+    if (
+      s.length > 1 &&
+      /^['"]?(?:\/|~\/|\.\.?\/)[^\r\n]+\.(?:png|jpe?g|gif|webp|mp3|wav|m4a|aac|flac|ogg)['"]?$/i.test(
+        s.trim(),
+      ) &&
+      !buffer.current.startsWith("/attach ") &&
+      onMediaPath?.(s.trim())
+    )
+      return;
     if (/\x1b?\[<\d+;\d+;\d+[mM]/.test(s) || k.pageUp || k.pageDown) return;
     if ((k.upArrow || k.downArrow) && !browsingCommands && history.length) {
       const state = recall.current;
@@ -103,7 +123,7 @@ export default function Prompt({
   ) : (
     <Text>
       <Text inverse> </Text>
-      <Text dimColor> Ask anything… (/ for commands)</Text>
+      <Text dimColor> {placeholder || "Type your answer…"}</Text>
     </Text>
   );
 }

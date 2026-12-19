@@ -1071,3 +1071,28 @@ test("Claude workflow events show nested file reads once and keep the final answ
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+import { approvalView, commandPreview } from "../src/ui/approval.mjs";
+
+test("approval summarizes only simple find exclusions and preserves the exact command", () => {
+  const command =
+    "find . -maxdepth 4 -not -path './.git*' -not -name '*.map' | sort";
+  const request = {
+    title: "Antigravity · " + command,
+    details: JSON.stringify({
+      action: command,
+      input: { CommandLine: command, Cwd: "/project" },
+    }),
+  };
+  const view = approvalView(request);
+  assert.equal(view.title, "Antigravity · Run command?");
+  assert.equal(
+    view.details,
+    '$ find . -maxdepth 4 [2 exclusions] | sort\n"input"  {"Cwd":"/project"}',
+  );
+  assert.equal(approvalView(request, true).details.split(command).length, 2);
+  for (const suffix of [" && echo more", " > output", "; pwd"])
+    assert.equal(commandPreview(command + suffix), command + suffix);
+  const diff = { title: "Apply?", details: "file\n- old\n+ new" };
+  assert.deepEqual(approvalView(diff), diff);
+});
