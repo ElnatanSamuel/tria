@@ -51,3 +51,41 @@ export function usageLine(sessions, width = 80) {
     (missing ? "   ·   " + missing + " unreported" : "")
   );
 }
+
+export function formatBar(pct, width = 20) {
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  const filled = Math.round((clamped / 100) * width);
+  return "[" + "█".repeat(filled) + "░".repeat(width - filled) + "]";
+}
+
+export function formatLimits(raw) {
+  const text = String(raw || "")
+    .replace(/\\u0009|\t/g, "\t")
+    .trim();
+  if (!text) return "No limits reported.";
+  const out = [];
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const cols = line.split("\t").map((c) => c.trim()).filter(Boolean);
+    if (cols.length >= 3 && /\d+%/.test(cols[2])) {
+      const pct = Number(cols[2].replace("%", ""));
+      const label = (cols[0] + " · " + cols[1].replace(/ Limit Remaining/i, ""))
+        .slice(0, 28)
+        .padEnd(28);
+      const reset = cols[3]
+        ? " · resets " + cols[3].replace("T", " ").replace(/:\d{2}Z$/, "Z")
+        : "";
+      out.push(`${label} ${formatBar(pct)} ${String(pct).padStart(3)}% left${reset}`);
+      continue;
+    }
+    const usedMatch = line.match(/(\d+(?:\.\d+)?)%\s*used/i);
+    if (usedMatch) {
+      const pct = Number(usedMatch[1]);
+      out.push(`${formatBar(pct)}  ${line}`);
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}

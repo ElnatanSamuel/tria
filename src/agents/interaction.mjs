@@ -1,3 +1,5 @@
+import { permissionKey } from "./permissions.mjs";
+
 export const modes = {
   manual: "Manual · approve each proposed edit",
   plan: "Plan · no implementation",
@@ -98,16 +100,30 @@ export async function questions(items, ask) {
   }
   return answers;
 }
-export async function permission(ask, tool, details) {
+export async function permission(ask, tool, details, scopeOpts) {
+  const key = permissionKey(tool, details);
+  if (scopeOpts?.guard?.isAllowed(key, scopeOpts.taskRules)) return true;
   const raw = JSON.stringify(details, null, 2);
   const body = raw;
-  return (
-    (await ask({
-      title: "Approve " + tool + " once?",
-      details: body,
-      items: ["Deny", "Allow once"],
-    })) === 1
-  );
+  const items = scopeOpts?.guard
+    ? [
+        "Deny",
+        "Allow once",
+        "Allow for this task",
+        "Allow for this session",
+        ...(key.startsWith("cmd:") ? ["Always allow this exact command"] : []),
+      ]
+    : ["Deny", "Allow once"];
+  const choice = await ask({
+    title: "Approve " + tool + " once?",
+    details: body,
+    items,
+  });
+  if (!choice || choice < 1) return false;
+  const scope = [null, "once", "task", "session", "always"][choice];
+  if (scope && scopeOpts?.guard)
+    scopeOpts.guard.grant(key, scope, scopeOpts.taskRules);
+  return true;
 }
 // ACP and Claude can represent a text search as shell execution. Recognize
 // literal arguments only. The provider still needs a one-time approval.
@@ -162,14 +178,73 @@ const grepFlags = new Set([
   "--only-matching",
 ]);
 
+const simpleReadBins = new Set([
+  "ls",
+  "cat",
+  "head",
+  "tail",
+  "wc",
+  "stat",
+  "file",
+  "pwd",
+]);
+const gitReadSubs = new Set([
+  "status",
+  "diff",
+  "log",
+  "show",
+  "branch",
+  "rev-parse",
+  "ls-files",
+]);
+const findUnsafe = new Set([
+  "-exec",
+  "-execdir",
+  "-ok",
+  "-okdir",
+  "-delete",
+  "-fprint",
+  "-fprint0",
+  "-fprintf",
+  "-fls",
+]);
+
+function splitLiteralArgs(rest) {
+  const literal =
+    / +(?:'([^']*)'|"((?:[^"\\$`]|\\[^$`])*)"|([\w./:@,+-]+))(?= |$)/y;
+  const args = [];
+  let at = 0;
+  while (at < rest.length) {
+    literal.lastIndex = at;
+    const match = literal.exec(rest);
+    if (!match) return null;
+    at = literal.lastIndex;
+    args.push(match[1] ?? match[2] ?? match[3]);
+  }
+  return args;
+}
+
 export function readCommand(command) {
-  if (command === "pwd") return true;
+  if (command === "pwd" || command === "ls") return true;
   if (
     typeof command !== "string" ||
     /[\x00-\x1f\x7f]/.test(command) ||
     command.length > 12000
   )
     return false;
+  const head = /^([\w./-]+)(?: +(.*))?$/.exec(command.trim());
+  if (!head) return false;
+  const base = head[1].split("/").pop();
+  const rest = head[2] ? " " + head[2] : "";
+  if (simpleReadBins.has(base)) return splitLiteralArgs(rest) !== null;
+  if (base === "git") {
+    const args = splitLiteralArgs(rest);
+    return Boolean(args && args.length && gitReadSubs.has(args[0]));
+  }
+  if (base === "find") {
+    const args = splitLiteralArgs(rest);
+    return Boolean(args && !args.some((a) => findUnsafe.has(a)));
+  }
   const binary = /^(rg|grep|\/usr\/bin\/grep|\/bin\/grep) +/.exec(command)?.[1];
   if (!binary) return false;
   const grep = binary !== "rg";
@@ -226,7 +301,13 @@ export function readCommand(command) {
   }
   return search && !needsValue;
 }
-export async function claudeControl(req, ask, mode, manualCommands = false) {
+export async function claudeControl(
+  req,
+  ask,
+  mode,
+  manualCommands = false,
+  scopeOpts,
+) {
   if (req.subtype !== "can_use_tool")
     throw Error("Unsupported Claude control request.");
   const input = req.input || {};
@@ -248,7 +329,7 @@ export async function claudeControl(req, ask, mode, manualCommands = false) {
     typeof input.command === "string" &&
     input.command.trim()
   ) {
-    if (await permission(ask, "Bash (may change files)", input))
+    if (await permission(ask, "Bash (may change files)", input, scopeOpts))
       return { behavior: "allow", updatedInput: input };
     return { behavior: "deny", message: "Permission denied for Bash." };
   }
@@ -263,7 +344,7 @@ export async function claudeControl(req, ask, mode, manualCommands = false) {
         req.tool_name +
         ". Use Read, Glob or Grep for inspection.",
     };
-  if (await permission(ask, req.tool_name, input))
+  if (await permission(ask, req.tool_name, input, scopeOpts))
     return { behavior: "allow", updatedInput: input };
   return {
     behavior: "deny",

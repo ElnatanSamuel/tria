@@ -55,13 +55,16 @@ Tria cuts token usage out of the box across **all four agents** (Codex, Claude C
 | `Esc` or `/stop` | Stop the current agent and pause the queue. Existing edits remain. |
 | `Ctrl+X` or `/next` | Stop the agent and start the next queued prompt. With a paused queue, use `/next` to resume. |
 | `/queue` | View, remove, clear, or immediately run queued prompts. Non-task tools & menus (`/tools`, `/themes`, `/copy`, `/mouse`, `/usage`, etc.) open immediately while busy without queueing. |
-| `/workflow` | Manage, build, or run multi-stage workflows (`plan → code → review`). Prompts to switch agent, retry, skip, or stop if a stage hits a rate/usage limit. |
+| `/workflow` | Manage, build, export/import (`/workflow export <name>`, `/workflow import <file>`), or run multi-stage workflows. Prompts to switch agent, retry, skip, or stop if a stage hits a rate/usage limit. |
+| `/parallel <task>` | Run multiple installed agents concurrently in isolated Git worktrees, then review and apply a chosen diff. |
+| `/handoff` | Preview the persistent project record (`objective`, `decisions`, `files`, `tests`, `constraints`) shared on agent switches. |
+| `/permissions` | View and revoke scoped approvals (`Allow once`, `Allow for this task`, `Allow for this session`, `Always allow this exact command`, `Deny`). |
 | `↑↓` / `Shift+↑↓` | Scroll the chat / recall previous prompts. Plain arrows select options in menus and questions. |
 | `/clear` | Start fresh on the next turn, including new provider threads. Usage totals stay unchanged. `/resume` reopens an older conversation. |
 | `Ctrl+B` or `/mouse select` / `/mouse scroll` | Toggle native selection (default) and wheel scrolling. During questions, Ctrl+P/N scrolls chat and PgUp/Dn scrolls long details. |
 | `/usage` | Print inline token totals and available provider limits. |
 | `/copy` / `Ctrl+Y` | Copy the last reply, question, or full chat. |
-| `/tools` | Open More Tools (`mode`, `auth`, `improve`, `rtk`, `themes`, `rules`, `mcp`, `ignore`, `context`, `checkpoint`, `diff`, `files`, `sessions`, `detach`, `native`). |
+| `/tools` | Open More Tools (`mode`, `permissions`, `auth`, `improve`, `rtk`, `themes`, `rules`, `mcp`, `ignore`, `context`, `handoff`, `checkpoint`, `diff`, `files`, `sessions`, `detach`, `native`). |
 | `/context <notes>` | Pin extra sticky notes sent on top of shared chat history for this chat. |
 | `/ignore <pattern>` | Append a path or glob to `.triaignore` (`/ignore` with no args shows current rules). |
 | `/detach` | Clear saved native provider thread IDs while keeping local chat history (next turn starts fresh provider sessions). |
@@ -87,7 +90,7 @@ All three use the same inline waveform, partial transcript, Ctrl+R and Esc contr
 
 ### Reuse a workflow in another folder
 
-Saved slash workflows in `/workflows` are shared across projects on this computer. At first launch Tria imports existing definitions into `~/.tria-cli/workflows.json`. Different definitions with the same name get numbered suffixes. Changes and deletions apply across folders. Chats, provider sessions, permissions and default role settings stay local to each project. A step that references a skill looks it up in the current project or your home skill directories. Install the skill in `~/.tria/skills/<name>/SKILL.md` to use it across projects.
+Saved slash workflows in `/workflows` are shared across projects on this computer. Export or import workflows between machines with `tria workflow export <name>` and `tria workflow import <file.json>` (or `/workflow export` / `/workflow import` inside Tria). At first launch Tria imports existing definitions into `~/.tria-cli/workflows.json`. Different definitions with the same name get numbered suffixes. Changes and deletions apply across folders. Chats, provider sessions, permissions and default role settings stay local to each project. A step that references a skill looks it up in the current project or your home skill directories. Install the skill in `~/.tria/skills/<name>/SKILL.md` to use it across projects.
 
 ## Security & privacy
 
@@ -104,7 +107,7 @@ Use `TRIA_LOGO=0 tria` if your font displays boxes.
 ## Troubleshooting
 
 - **No agents detected** — run `command -v codex claude gemini agy` in the same shell. Tria finds executables on `PATH`, not aliases.
-- **Read-only workflow steps** use Plan permissions even during a Manual or Full Access task. In Manual mode, Tria asks about shell commands submitted for approval by Antigravity, Claude, Custom Gateway and Codex, including chains and redirects. Allow once covers the entire command and can change files even during a read step. Native provider restrictions still apply. Changing permission levels starts a separate native conversation while preserving local history.
+- **Read-only workflow steps** use Plan permissions (`read`, `search`, `fetch`, plus safe inspection commands like `ls`, `cat`, `head`, `tail`, `wc`, `rg`, `grep`, `find` without `-exec`/`-delete`, and read-only `git status`/`diff`/`log`/`show`). Shell chains/redirects or write commands are blocked unless you run an editing (`code`) step or `Manual` mode.
 - **RTK setup incomplete** — the CLI runs fine without it. Check `rtk --version` and retry with `tria --rtk`.
 - **Stale provider thread** — use `/detach` to retain local history and start new native sessions.
 - **Uninstall** — remove `~/.local/bin/tria` and `~/.local/share/tria-terminal`. This leaves chat history and separate RTK settings intact.
@@ -114,8 +117,8 @@ Use `TRIA_LOGO=0 tria` if your font displays boxes.
 ```
 src/
   ui/       tria.jsx, Chat.jsx, Prompt.jsx, Dialog.jsx, VoiceInput.jsx, menus.mjs, transcript.mjs, clipboard.mjs, workflows.mjs, dictation.mjs, whisper.mjs, approval.mjs, effort.mjs, links.mjs
-  agents/   engines.mjs, agy-turn.mjs, codex-turn.mjs, account.mjs, activity.mjs, effort.mjs, interaction.mjs, manual.mjs, providers.mjs, profiles.mjs, setup.mjs
-  core/     workflow.mjs, flow-store.mjs, project.mjs, store.mjs, checkpoint.mjs, changes.mjs, diagnostics.mjs, progress.mjs, tasks.mjs, tools.mjs, prompts.mjs, media.mjs, controls.mjs, update.mjs, usage.mjs, brand.mjs
+  core/     workflow.mjs, flow-store.mjs, record.mjs, parallel.mjs, project.mjs, store.mjs, checkpoint.mjs, changes.mjs, diagnostics.mjs, progress.mjs, tasks.mjs, tools.mjs, prompts.mjs, media.mjs, controls.mjs, update.mjs, usage.mjs, brand.mjs
+  agents/   engines.mjs, agy-turn.mjs, codex-turn.mjs, account.mjs, activity.mjs, effort.mjs, interaction.mjs, permissions.mjs, manual.mjs, providers.mjs, profiles.mjs, setup.mjs
   fonts/    install.mjs, NotoSerifEthiopic-VF.ttf
   voice/    main.swift, build.sh, convert_amharic.py
 dist/       esbuild output (gitignored)

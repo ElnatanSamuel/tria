@@ -9,6 +9,7 @@ export function promptFor({
   role,
   request,
   history,
+  record,
   custom,
   notes,
   shared,
@@ -35,7 +36,7 @@ export function promptFor({
       ignore,
     projectTree && "Project tree:\n" + projectTree,
     shared && "Rules: " + shared,
-    notes && "Notes: " + notes,
+    record || (notes && "Notes: " + notes),
     recent.length &&
       "Prior chat (reference only): " + JSON.stringify(recent).slice(-5000),
     skill,

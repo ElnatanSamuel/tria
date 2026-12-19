@@ -85,3 +85,39 @@ export function workflowStore(home, current) {
   }
   return { flows, save, refresh };
 }
+
+export function exportWorkflow(flows, name) {
+  const key = String(name || "").replace(/^\//, "").trim();
+  if (!Object.hasOwn(flows, key))
+    throw Error("Unknown workflow: /" + key);
+  return JSON.stringify(
+    { version: 1, name: key, steps: flows[key] },
+    null,
+    2,
+  );
+}
+
+export function parseWorkflowImport(raw) {
+  const data = JSON.parse(raw);
+  const name = String(data?.name || "").replace(/^\//, "").trim();
+  const steps = data?.steps;
+  if (!/^[a-z][a-z0-9-]{0,39}$/.test(name))
+    throw Error("Invalid workflow name in import file.");
+  if (!Array.isArray(steps) || !steps.length)
+    throw Error("Import file must include at least one workflow step.");
+  for (const [i, step] of steps.entries()) {
+    if (!step || typeof step !== "object" || !step.a || typeof step.instruction !== "string")
+      throw Error("Invalid step #" + (i + 1) + " in import file.");
+  }
+  return {
+    name,
+    steps: steps.map((s) => ({
+      a: String(s.a),
+      model: s.model ? String(s.model) : "",
+      effort: s.effort ? String(s.effort) : "",
+      skill: s.skill ? String(s.skill) : "",
+      instruction: s.instruction,
+      write: Boolean(s.write),
+    })),
+  };
+}

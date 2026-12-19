@@ -22,6 +22,8 @@ const immediate = new Set([
   "/skills",
   "/rename",
   "/export",
+  "/permissions",
+  "/handoff",
 ]);
 const checks = new Set(["/usage", "/doctor", "/rtk", "/diff"]);
 export function commandRoute(cmd, arg = "") {

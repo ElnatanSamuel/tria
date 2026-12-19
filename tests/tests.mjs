@@ -368,3 +368,107 @@ test("usageSummary counts single-sided token reports", () => {
     { today: 100, seven: 100, missing: 0 },
   );
 });
+import { updateRecord, formatRecord } from "../src/core/record.mjs";
+import { createPermissionGuard, permissionKey } from "../src/agents/permissions.mjs";
+import { exportWorkflow, parseWorkflowImport } from "../src/core/flow-store.mjs";
+import { runParallel } from "../src/core/parallel.mjs";
+test("project record preserves objectives, decisions, files and tests across turns", () => {
+  let rec = updateRecord(null, {
+    q: "Fix auth",
+    role: "chat",
+    text: "- Use OAuth PKCE\n1. Update login\n2. Add test",
+    steps: [{ title: "Reading file", detail: "src/auth.mjs" }],
+  });
+  rec = updateRecord(rec, {
+    q: "Fix auth",
+    role: "code",
+    text: "Implemented PKCE",
+    steps: [
+      { title: "File changed", detail: "src/auth.mjs" },
+      { title: "Running command", detail: "npm test" },
+    ],
+  });
+  const text = formatRecord(rec, "Node 22 only");
+  assert.match(text, /Objective: Fix auth/);
+  assert.match(text, /Constraints: Node 22 only/);
+  assert.match(text, /Use OAuth PKCE/);
+  assert.match(text, /Files inspected: src\/auth\.mjs/);
+  assert.match(text, /Files changed: src\/auth\.mjs/);
+  assert.match(text, /Tests: npm test/);
+});
+test("scoped permissions isolate task, session and exact-command approvals", async () => {
+  const { permission } = await import("../src/agents/interaction.mjs");
+  let saved = 0;
+  const db = { approvals: [] };
+  const guard = createPermissionGuard(db, () => saved++);
+  const taskRules = new Set();
+  const key = permissionKey("Bash", { command: "npm test" });
+  assert.equal(key, "cmd:npm test");
+  assert.equal(
+    await permission(async () => 2, "Bash", { command: "npm test" }, { guard, taskRules }),
+    true,
+  );
+  assert.equal(guard.isAllowed(key, taskRules), true);
+  assert.equal(guard.isAllowed(key, new Set()), false);
+  guard.grant(key, "always", taskRules);
+  assert.equal(saved, 1);
+  assert.equal(guard.isAllowed(key, new Set()), true);
+  guard.revoke("always", key);
+  assert.equal(guard.isAllowed(key, new Set()), false);
+});
+test("workflow export and import validate schema and round-trip", () => {
+  const flows = {
+    "audit-fix": [{ a: "claude", model: "sonnet", instruction: "Audit", write: false }],
+  };
+  const json = exportWorkflow(flows, "audit-fix");
+  const parsed = parseWorkflowImport(json);
+  assert.equal(parsed.name, "audit-fix");
+  assert.equal(parsed.steps[0].a, "claude");
+  assert.throws(() => parseWorkflowImport('{"name":"Bad Name","steps":[]}'));
+});
+test("parallel runs agents in isolated git worktrees and cleans up", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "tria-par-"));
+  const git = (...args) =>
+    execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  try {
+    git("init", "-q");
+    git("config", "user.email", "test@example.org");
+    git("config", "user.name", "Test");
+    fs.writeFileSync(path.join(cwd, "app.txt"), "base\n");
+    git("add", "app.txt");
+    git("commit", "-qm", "init");
+    const res = await runParallel({
+      task: "Edit app.txt",
+      agents: ["claude", "codex"],
+      cwd,
+      signal: new AbortController().signal,
+      execute: async (a, m, p, f, sig, st, role, opts) => {
+        fs.writeFileSync(path.join(opts.cwd, "app.txt"), a + "\n");
+        return { a, text: "done " + a };
+      },
+    });
+    assert.equal(res.ok.length, 2);
+    assert.equal(fs.readFileSync(path.join(cwd, "app.txt"), "utf8"), "base\n");
+    res.apply(res.ok[0].diff);
+    assert.equal(fs.readFileSync(path.join(cwd, "app.txt"), "utf8"), "claude\n");
+    assert.equal(git("worktree", "list").split("\n").length, 1);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+test("readCommand allows safe inspection commands and rejects chains or unsafe find flags", async () => {
+  const { readCommand } = await import("../src/agents/interaction.mjs");
+  for (const ok of ["ls", "ls -la src/", "cat package.json", "git status", "git diff HEAD", "find src -maxdepth 2"])
+    assert.equal(readCommand(ok), true, ok);
+  for (const bad of ["ls && rm -rf /", "find . -delete", "find . -exec sh {} ;", "git commit -m x", "cat a > b"])
+    assert.equal(readCommand(bad), false, bad);
+});
+test("formatLimits decodes tabs and renders usage bars", async () => {
+  const { formatLimits } = await import("../src/core/usage.mjs");
+  const out = formatLimits(
+    "Gemini Models\\u0009Weekly Limit Remaining\\u000917%\\u00092026-12-22T07:40:04Z",
+  );
+  assert.doesNotMatch(out, /\\u0009/);
+  assert.match(out, /\[█+░+\]/);
+  assert.match(out, /17% left/);
+});

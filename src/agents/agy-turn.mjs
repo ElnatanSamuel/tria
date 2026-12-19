@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { envFor } from "./profiles.mjs";
 import { stopGroup } from "../core/controls.mjs";
+import { permissionKey } from "./permissions.mjs";
 import { launch, watchChanges } from "./activity.mjs";
 
 export async function permissionReply(
@@ -12,10 +13,15 @@ export async function permissionReply(
   platform = process.platform,
   onDeny,
   manualCommands = false,
+  scopeOpts,
 ) {
   const { toolCall: tool = {}, options = [] } = params;
   const once = options.find((o) => o.kind === "allow_once");
   const toolLabel = tool.title || tool.kind || "tool";
+  const key = permissionKey(tool.kind || toolLabel, {
+    title: tool.title,
+    rawInput: tool.rawInput,
+  });
   const fail = (reason) => {
     onDeny?.(reason);
     return { outcome: { outcome: "cancelled" } };
@@ -38,6 +44,8 @@ export async function permissionReply(
           ". Use a file search or read tool.",
       );
   }
+  if (scopeOpts?.guard?.isAllowed(key, scopeOpts.taskRules))
+    return { outcome: { outcome: "selected", optionId: once.optionId } };
   const rawDetails = JSON.stringify(
     { action: tool.title, locations: tool.locations, input: tool.rawInput },
     null,
@@ -48,6 +56,15 @@ export async function permissionReply(
   if (rawDetails.length > 12000)
     return fail("Request too large to review. Ask for a smaller operation.");
   const details = rawDetails;
+  const items = scopeOpts?.guard
+    ? [
+        "Deny",
+        "Allow once",
+        "Allow for this task",
+        "Allow for this session",
+        ...(key.startsWith("cmd:") ? ["Always allow this exact command"] : []),
+      ]
+    : ["Deny", "Allow once"];
   const choice = await ask({
     title:
       manualCommands && tool.kind === "execute"
@@ -56,11 +73,15 @@ export async function permissionReply(
             ? "Antigravity (plan mode) · "
             : "Antigravity · ") + toolLabel,
     details,
-    items: ["Deny", "Allow once"],
+    items,
   });
-  return choice === 1
-    ? { outcome: { outcome: "selected", optionId: once.optionId } }
-    : fail("Permission denied for " + toolLabel + ".");
+  if (choice >= 1) {
+    const scope = [null, "once", "task", "session", "always"][choice];
+    if (scope && scopeOpts?.guard)
+      scopeOpts.guard.grant(key, scope, scopeOpts.taskRules);
+    return { outcome: { outcome: "selected", optionId: once.optionId } };
+  }
+  return fail("Permission denied for " + toolLabel + ".");
 }
 
 export async function agyTurn({
@@ -76,12 +97,18 @@ export async function agyTurn({
   onThinking,
   update,
   role,
+  permissionScope,
+  cwd,
 }) {
   signal.throwIfAborted();
   const args = ["acp", "--stdio"];
   if (mode === "full") args.push("--dangerously-skip-permissions");
   const [bin, argv] = launch("agy", args, mode);
-  const child = spawn(bin, argv, { detached: true, env: envFor("agy") });
+  const child = spawn(bin, argv, {
+    cwd: cwd || process.cwd(),
+    detached: true,
+    env: envFor("agy"),
+  });
   const stop = () => stopGroup(child);
   const send = (data) =>
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
@@ -161,6 +188,7 @@ export async function agyTurn({
                 deniedReason = reason;
               },
               manualCommands,
+              permissionScope,
             );
             signal.throwIfAborted();
             if (result.outcome.outcome === "cancelled") denied = true;

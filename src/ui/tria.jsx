@@ -11,8 +11,12 @@ import { copyText, copyToClipboard, mouseMode } from "./clipboard.mjs";
 import { doctor, testMcp, advice } from "../core/diagnostics.mjs";
 import { updateInstall } from "../core/update.mjs";
 import { beginChanges, undo } from "../core/changes.mjs";
+import { formatRecord } from "../core/record.mjs";
+import { createPermissionGuard } from "../agents/permissions.mjs";
+import { exportWorkflow, parseWorkflowImport } from "../core/flow-store.mjs";
+import { runParallel } from "../core/parallel.mjs";
 import { openEditor } from "./links.mjs";
-import { workflowMenu, prepareFlow } from "./workflows.mjs";
+import { workflowMenu, prepareFlow, validName } from "./workflows.mjs";
 import { transcript } from "./transcript.mjs";
 import { fileLink, linkMarkdown } from "./links.mjs";
 import { checkpoint } from "../core/checkpoint.mjs";
@@ -44,7 +48,7 @@ import {
   stages,
   readDoc,
 } from "../core/tools.mjs";
-import { usageLine } from "../core/usage.mjs";
+import { usageLine, formatLimits } from "../core/usage.mjs";
 import { inspect } from "../agents/manual.mjs";
 import { claudeRoute, gatewayConfigured } from "../agents/profiles.mjs";
 import React, { useState, useEffect, useMemo } from "react";
@@ -78,6 +82,7 @@ let controller,
 const rtk = hasRtk();
 db.roles ??= {};
 db.flows ??= {};
+const permissionGuard = createPermissionGuard(db, save);
 let [purple, mint] = themes[db.theme] || themes.Dark;
 const safe = (s) => clean(String(s)).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
 function format(s) {
@@ -426,7 +431,7 @@ function App() {
       body: session.turns.length
         ? "Resumed · " + session.turns[0].q.slice(0, 48)
         : installed.length
-          ? "Type / for commands & skills    Shift+↑↓ history    Shift+Tab mode"
+          ? "Type / for commands & skills    ↑↓ history    Shift+Tab mode"
           : "Use /tools → auth to set up your first agent.",
     },
   ]);
@@ -472,7 +477,7 @@ function App() {
         if (!position) openDialog(queue[0] ?? null);
         if (value === null) {
           reject(Error("Cancelled. No further steps will run."));
-          owner?.abort();
+          if (spec.abortOnCancel !== false) owner?.abort();
         } else resolve(value);
       }
       queue.push({ ...spec, key: ++seq, finish });
@@ -844,9 +849,6 @@ function App() {
         );
         return;
       }
-      // Some alternate-screen terminals send cursor keys for wheel movement.
-      if (!k.shift && !k.ctrl && (k.upArrow || k.downArrow))
-        return scrollChat(k.upArrow ? 1 : -1);
       if (k.ctrl && s === "k") return taskMenu();
       if (busy || controller) {
         if (k.escape) stopTurn();
@@ -949,7 +951,7 @@ function App() {
                 lines.push(
                   "",
                   agent + " limits",
-                  safe(await limits(agent, signal)),
+                  formatLimits(safe(await limits(agent, signal))),
                 );
               } catch (e) {
                 lines.push(
@@ -989,7 +991,15 @@ function App() {
               : "No visible changes.",
           ];
         },
-        (title, text) => add(title, safe(text)),
+        (title, text) =>
+          cmd === "/usage"
+            ? void ask({
+                title: "Usage",
+                details: safe(text),
+                items: ["Close"],
+                abortOnCancel: false,
+              }).catch(() => {})
+            : add(title, safe(text)),
         () => redraw((n) => n + 1),
       );
     let finishChanges;
@@ -1001,6 +1011,39 @@ function App() {
       if (cmd === "/tasks") return taskMenu();
       if (cmd === "/queue") return queueMenu();
       if (cmd === "/next" || cmd === "/stop") return stopTurn(cmd === "/next");
+      if (cmd === "/permissions") {
+        const { session: sessRules, always } = permissionGuard.list();
+        const rows = [
+          ...sessRules.map((k) => ({ scope: "session", key: k, label: "[session] " + k })),
+          ...always.map((k) => ({ scope: "always", key: k, label: "[always]  " + k })),
+        ];
+        if (!rows.length)
+          return add("Permissions", "No saved session or persistent approvals.");
+        return pick(
+          "Saved approvals · select to revoke",
+          [...rows.map((r) => r.label), "Revoke all"],
+          (_, i) => {
+            if (i === rows.length) {
+              permissionGuard.clearAll();
+              return add("Permissions", "Revoked all saved approvals.");
+            }
+            permissionGuard.revoke(rows[i].scope, rows[i].key);
+            add("Permissions", "Revoked: " + rows[i].key);
+          },
+        );
+      }
+      if (cmd === "/handoff") {
+        const block = formatRecord(session.record, session.notes);
+        const turns = (session.turns || [])
+          .filter((t) => !["improve", "plan"].includes(t.role))
+          .slice(-4).length;
+        return add(
+          "Handoff context → " + agent,
+          (block || "No project record yet. Send a message first.") +
+            `\n\nRecent turns included: ${turns}` +
+            (files.length ? `\nAttachments: ${files.map((f) => path.basename(f.f)).join(", ")}` : ""),
+        );
+      }
       if (cmd === "/copy") {
         if (arg) return copy(arg);
         return pick(
@@ -1294,6 +1337,84 @@ function App() {
         );
       }
       if (cmd === "/roles") return settings();
+      if (cmd === "/parallel") {
+        if (!arg) return set("/parallel ");
+        const candidates = installed.filter((a) => a !== "free");
+        if (!candidates.length) throw Error("No installed agents found.");
+        controller = new AbortController();
+        startedTask = true;
+        setLiveSteps([]);
+        setStartedAt(Date.now());
+        add("You", input);
+        const result = await runParallel({
+          task: arg,
+          agents: candidates.slice(0, 3),
+          models: db.choices,
+          signal: controller.signal,
+          ask,
+          onStatus(st) {
+            work(
+              Object.entries(st)
+                .map(([a, s]) => `${a}: ${s}`)
+                .join(" · "),
+            );
+          },
+        });
+        for (const item of result.ok) {
+          add(
+            "PARALLEL · " + item.a + (item.files.length ? ` (${item.files.length} files)` : ""),
+            item.res.text + (item.diff ? "\n\n```diff\n" + item.diff.slice(0, 4000) + "\n```" : ""),
+            true,
+          );
+        }
+        for (const fail of result.failed) {
+          add("PARALLEL · " + fail.a + " failed", fail.error);
+        }
+        const withDiff = result.ok.filter((x) => x.diff.trim());
+        if (withDiff.length) {
+          const choice = await ask({
+            title: "Apply changes from a parallel worktree?",
+            items: [
+              "Discard all",
+              ...withDiff.map((x) => `Apply ${x.a} (${x.files.length} files)`),
+            ],
+          });
+          if (choice >= 1) {
+            result.apply(withDiff[choice - 1].diff);
+            void refreshTouched();
+            add("Parallel", "Applied changes from " + withDiff[choice - 1].a + ".");
+          }
+        }
+        return;
+      }
+      if (cmd === "/workflow" && arg.startsWith("export ")) {
+        const name = arg.slice(7).trim();
+        const json = exportWorkflow(db.flows, name);
+        const outFile = path.resolve(name.replace(/^\//, "") + ".tria-workflow.json");
+        fs.writeFileSync(outFile, json + "\n", { mode: 0o600 });
+        return add("Exported /" + name.replace(/^\//, ""), outFile + "\n\n" + json);
+      }
+      if (cmd === "/workflow" && arg.startsWith("import ")) {
+        const target = arg.slice(7).trim();
+        const raw = readDoc(target, 128000);
+        const parsed = parseWorkflowImport(raw);
+        if (!validName(parsed.name, skills()))
+          throw Error("Workflow name conflicts with a built-in command or skill: " + parsed.name);
+        const preview = parsed.steps
+          .map(
+            (s, i) =>
+              `${i + 1}. ${s.a}${s.model ? "/" + s.model : ""} [${s.write ? "edit" : "read"}] — ${s.instruction.slice(0, 70)}`,
+          )
+          .join("\n");
+        const ok = await ask({
+          title: "Import workflow /" + parsed.name + "?\n" + preview,
+          items: ["Cancel", "Import workflow"],
+        });
+        if (ok !== 1) return;
+        db.flows[parsed.name] = parsed.steps;
+        save();
+        return add("Imported /" + parsed.name, "Run /" + parsed.name + " [task]");
+      }
       if (
         cmd === "/workflows" ||
         (cmd === "/workflow" && (!arg || arg === "new"))
@@ -1716,6 +1837,7 @@ function App() {
         rtk,
         guard,
         onNotice: add,
+        permissionGuard,
         async authorize(provider, host) {
           if (trusted.current === host) return true;
           const answer = await ask({
@@ -1825,14 +1947,17 @@ function App() {
       )
         set(input);
       const msg = advice(e);
+      const cleanSteps = stageEvents
+        .filter((s) => !["Thinking", "Progress"].includes(s.title))
+        .map(({ title, detail }) => ({ title, detail }));
       add(
         "Request failed",
         msg.includes("headless mode cannot prompt for")
           ? "This Antigravity version cannot request approval. Update agy and check agy acp --help."
           : msg,
         false,
-        stageEvents,
-        stageEvents.length ? stageEvents.length + " events" : "",
+        cleanSteps,
+        cleanSteps.length ? cleanSteps.length + " events" : "",
       );
     } finally {
       if (finishChanges) {
@@ -1874,10 +1999,18 @@ function App() {
     (skillNames.length ? "  ·  " + skillNames.length + " skills" : "");
   const dialogRows = Math.max(7, Math.min(18, size.rows - files.length - 10));
   const voiceRows = Math.max(2, Math.min(8, Math.floor(size.rows / 4)));
+  const draftRows = voiceStatus
+    ? voiceRows + 1
+    : Math.max(
+        1,
+        Math.ceil(
+          (Array.from(draft).length + 4) / Math.max(12, size.cols - 4),
+        ),
+      );
   const chromeRows =
-    4 +
+    3 +
+    draftRows +
     files.length +
-    (voiceStatus ? voiceRows + 1 : 0) +
     (busy ? 1 : 0) +
     (promptQueue.length ? 1 : 0) +
     (background.jobs.size ? 1 : 0) +
@@ -2181,6 +2314,23 @@ if (process.argv[2] === "--rtk")
     { stdio: "inherit" },
   );
 else if (process.argv[2] === "--doctor") console.log(safe(await doctor()));
+else if (process.argv[2] === "workflow" && process.argv[3] === "export") {
+  console.log(exportWorkflow(db.flows, process.argv[4]));
+} else if (process.argv[2] === "workflow" && process.argv[3] === "import") {
+  const file = process.argv[4];
+  if (!file) throw Error("Use: tria workflow import ./file.json");
+  const parsed = parseWorkflowImport(fs.readFileSync(file, "utf8"));
+  if (!validName(parsed.name, skills()))
+    throw Error("Workflow name conflicts with a built-in command or skill: " + parsed.name);
+  console.log(
+    parsed.steps
+      .map((s, i) => `${i + 1}. ${s.a}${s.model ? "/" + s.model : ""} [${s.write ? "edit" : "read"}]: ${s.instruction}`)
+      .join("\n"),
+  );
+  db.flows[parsed.name] = parsed.steps;
+  save();
+  console.log("Imported /" + parsed.name);
+}
 else if (process.argv[2] === "--version") console.log("0.8.0-beta.2");
 else if (process.argv[2] === "--help") console.log(help);
 else if (process.argv[2] === "--usage") {

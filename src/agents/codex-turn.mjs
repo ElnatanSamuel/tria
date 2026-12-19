@@ -5,7 +5,14 @@ import { createInterface } from "node:readline";
 import { envFor } from "./profiles.mjs";
 import { codexPolicy, permission, questions, mcpForm } from "./interaction.mjs";
 
-export async function codexReply(method, p, mode, ask, manualCommands = false) {
+export async function codexReply(
+  method,
+  p,
+  mode,
+  ask,
+  manualCommands = false,
+  scopeOpts,
+) {
   if (method === "item/tool/requestUserInput") {
     const replies = await questions(p.questions, ask);
     return {
@@ -24,12 +31,13 @@ export async function codexReply(method, p, mode, ask, manualCommands = false) {
       (mode !== "plan" ||
         (manualCommands &&
           method === "item/commandExecution/requestApproval")) &&
-      (await permission(ask, method, p));
+      (await permission(ask, method, p, scopeOpts));
     return { decision: permit ? "accept" : "decline" };
   }
   if (method === "item/permissions/requestApproval") {
     const granted =
-      mode !== "plan" && (await permission(ask, "additional permissions", p));
+      mode !== "plan" &&
+      (await permission(ask, "additional permissions", p, scopeOpts));
     return { permissions: granted ? p.permissions : {}, scope: "turn" };
   }
   if (method === "mcpServer/elicitation/request") return mcpForm(p, ask);
@@ -50,9 +58,12 @@ export async function codexTurn({
   mode,
   manualCommands,
   id,
+  permissionScope,
+  cwd,
 }) {
   signal.throwIfAborted();
   const proc = spawn("codex", ["app-server"], {
+    cwd: cwd || process.cwd(),
     env: envFor("codex"),
     detached: true,
   });
@@ -130,6 +141,7 @@ export async function codexTurn({
             mode,
             ask,
             manualCommands,
+            permissionScope,
           );
           send({ id: msg.id, result });
         } catch (err) {
@@ -149,7 +161,7 @@ export async function codexTurn({
           rpc(id ? "thread/resume" : "thread/start", {
             ...(id ? { threadId: id } : {}),
             config: { "features.default_mode_request_user_input": true },
-            cwd: process.cwd(),
+            cwd: cwd || process.cwd(),
             ...(model ? { model } : {}),
             ...codexPolicy(manualCommands ? "manual" : mode),
           });

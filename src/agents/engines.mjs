@@ -349,6 +349,7 @@ export function run(
         ? watchChanges((step) => recordStep(step))
         : undefined;
     const p = spawn(bin, argv, {
+      cwd: options?.cwd || process.cwd(),
       detached: true,
       env: envFor(a),
     });
@@ -422,6 +423,7 @@ export function run(
               options.ask,
               options.mode,
               options.manualCommands,
+              options.permissionScope,
             );
             p.stdin.write(
               JSON.stringify({

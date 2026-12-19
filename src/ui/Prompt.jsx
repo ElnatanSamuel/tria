@@ -52,7 +52,6 @@ export default function Prompt({
     )
       return;
     if (
-      k.shift &&
       !k.ctrl &&
       (k.upArrow || k.downArrow) &&
       !browsingCommands &&

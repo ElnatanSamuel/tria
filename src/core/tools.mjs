@@ -16,6 +16,7 @@ export const commands = {
   models: "Select model or enter an ID",
   effort: "Set reasoning effort for the selected model",
   workflow: "Build, manage or run workflows",
+  parallel: "Run agents concurrently in git worktrees",
   usage: "Check tokens and limits",
   tasks: "Running tasks and queue · Ctrl+K",
   stop: "Stop current turn and pause queue",
@@ -46,6 +47,7 @@ export const commands = {
 };
 export const settingsCommands = {
   mode: "Select permission mode",
+  permissions: "View or revoke saved approvals",
   auth: "Sign in with a native CLI",
   improve: "Improve prompts before sending",
   rtk: "View command savings",
@@ -54,6 +56,7 @@ export const settingsCommands = {
   mcp: "Agent MCP connections",
   ignore: "Exclude a path or glob (.triaignore)",
   context: "Pin extra notes for this chat",
+  handoff: "Preview context shared on agent switch",
   checkpoint: "Save Git snapshot of tracked files",
   diff: "Inspect tracked changes",
   files: "Toggle touched files pane",

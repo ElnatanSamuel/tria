@@ -7,6 +7,7 @@ import { run, installed } from "../agents/engines.mjs";
 import { discard, forAgent } from "./media.mjs";
 import { promptFor, preserveDetails } from "./prompts.mjs";
 import { tree } from "./project.mjs";
+import { updateRecord, formatRecord } from "./record.mjs";
 
 const LIMIT_RE =
   /rate[\s_-]*limit|usage[\s_-]*limit|quota|too many requests|\b429\b|limit (?:reached|exceeded)|exceeded.*limit|out of credits?|credit balance|overloaded|capacity|try again later|resets? (?:in|at)\b|billing/i;
@@ -51,6 +52,7 @@ export async function runWorkflow({
   onNotice,
   authorize,
   onStep,
+  permissionGuard,
 }) {
   const sent = files.map((x) => path.basename(x.f));
   const original = q,
@@ -59,6 +61,7 @@ export async function runWorkflow({
     implementation = "";
 
   const outputs = [];
+  const taskRules = new Set();
   // Validate the entire route before sharing the first prompt.
   for (const stage of steps) {
     effective(stage.a, stage.role, access);
@@ -120,6 +123,10 @@ export async function runWorkflow({
         role,
         request: q,
         history: history.slice(prior?.offset || 0),
+        record:
+          role !== "improve" && !prior
+            ? formatRecord(session.record, session.notes)
+            : "",
         notes: session.notes,
         shared,
         projectTree:
@@ -162,6 +169,9 @@ export async function runWorkflow({
             ask,
             onStep: progress.record,
             onThinking: progress.thinking,
+            permissionScope: permissionGuard
+              ? { guard: permissionGuard, taskRules }
+              : undefined,
           },
         );
         signal.throwIfAborted();
@@ -190,16 +200,22 @@ export async function runWorkflow({
           }
         });
         const items = [
-          ...alts.map((cand) => "Switch to " + cand),
+          ...alts.map((cand) => "Continue with " + cand),
           "Retry " + a,
           ...(!custom && ["improve", "review"].includes(role)
             ? ["Skip " + role + " stage"]
             : []),
-          "Stop workflow",
+          steps.length > 1 ? "Stop workflow" : "Stop",
         ];
         work("");
         stream("");
         const summary = String(err.message || err).slice(0, 220);
+        const rec = session.record;
+        const handoffHint = rec?.objective
+          ? `\nContext transferring: "${rec.objective.slice(0, 60)}"` +
+            (rec.filesChanged?.length ? ` · ${rec.filesChanged.length} changed files` : "") +
+            ` · mode: ${access}`
+          : `\nPreserving mode: ${access}`;
         const choice = await ask({
           title:
             a +
@@ -207,6 +223,7 @@ export async function runWorkflow({
             role +
             ") hit a limit:\n" +
             summary +
+            handoffHint +
             "\nChoose how to continue:",
           items,
         });
@@ -266,6 +283,7 @@ export async function runWorkflow({
       };
     }
     if (role === "plan") session.pendingPlan = { text: r.text, q, files: sent };
+    if (role !== "improve") session.record = updateRecord(session.record, turn);
     onTurn(turn);
     if (role === "improve") {
       if (mode === "preview") {
