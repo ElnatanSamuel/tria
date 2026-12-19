@@ -391,7 +391,11 @@ export function run(
     };
     const stop = () => stopGroup(p);
     signal.addEventListener("abort", stop, { once: true });
-    p.on("error", reject);
+    p.on("error", (e) => {
+      finishChanges?.();
+      signal.removeEventListener("abort", stop);
+      reject(e);
+    });
     p.stdin.on("error", () => {});
     let nativeId = options?.id,
       controls = Promise.resolve();

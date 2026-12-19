@@ -42,7 +42,15 @@ export default function Prompt({
       onMediaPath?.(s.trim())
     )
       return;
-    if (/\x1b?\[<\d+;\d+;\d+[mM]/.test(s) || k.pageUp || k.pageDown) return;
+    if (
+      /\x1b?\[<\d+;\d+;\d+[mM]/.test(s) ||
+      k.pageUp ||
+      k.pageDown ||
+      k.end ||
+      s === "\x1b[F" ||
+      s === "\x1b[4~"
+    )
+      return;
     if (
       k.shift &&
       !k.ctrl &&

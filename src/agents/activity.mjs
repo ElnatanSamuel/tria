@@ -34,6 +34,7 @@ export function preview(diff) {
 // after writes, including untracked files and projects without Git.
 export function watchChanges(report, { snapshot = false } = {}) {
   const { blocked } = policy();
+  const realCwd = fs.realpathSync(".");
   const files = new Map(),
     stamps = new Map();
   let budget = 8 * 1024 * 1024,
@@ -42,7 +43,7 @@ export function watchChanges(report, { snapshot = false } = {}) {
     try {
       if (
         blocked(file) ||
-        fs.realpathSync(file) !== path.join(process.cwd(), file)
+        fs.realpathSync(file) !== path.join(realCwd, file)
       )
         return;
       const stat = fs.lstatSync(file);
@@ -110,7 +111,7 @@ export function watchChanges(report, { snapshot = false } = {}) {
       if (remaining <= 0) break;
       if (stamp(dir) !== info.time) {
         try {
-          if (fs.realpathSync(dir) === path.resolve(dir)) scan(dir, true);
+          if (fs.realpathSync(dir) === path.resolve(realCwd, dir)) scan(dir, true);
         } catch {}
       }
     }

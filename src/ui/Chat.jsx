@@ -127,6 +127,8 @@ export function FilesPane({ files, index, accent, width, height, safe }) {
     <Box
       flexDirection="column"
       width={width}
+      height={height}
+      overflow="hidden"
       flexShrink={0}
       borderStyle="single"
       borderTop={false}
@@ -139,7 +141,7 @@ export function FilesPane({ files, index, accent, width, height, safe }) {
         <Text bold color={accent}>
           Touched ({files.length})
         </Text>
-        <Text dimColor>Ctrl+O hide</Text>
+        <Text dimColor>Shift+↑↓ · Ctrl+O</Text>
       </Box>
       {!files.length ? (
         <Text dimColor>No modified files yet.</Text>
@@ -149,6 +151,12 @@ export function FilesPane({ files, index, accent, width, height, safe }) {
             const active = i === index;
             const stats =
               f.added || f.removed ? ` +${f.added} -${f.removed}` : "";
+            const maxLabel = Math.max(8, contentWidth - stats.length - 4);
+            const rawName = safe(f.path);
+            const shortName =
+              rawName.length > maxLabel
+                ? "…" + rawName.slice(-(maxLabel - 1))
+                : rawName;
             return (
               <Text
                 key={f.path}
@@ -157,7 +165,7 @@ export function FilesPane({ files, index, accent, width, height, safe }) {
                 color={active ? "#10111b" : undefined}
               >
                 {active ? "› " : "  "}
-                {f.status} {fileLink(f.path, safe(f.path))}
+                {f.status} {fileLink(f.path, shortName)}
                 {stats}
               </Text>
             );

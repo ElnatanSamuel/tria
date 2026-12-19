@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 
 export function fileLink(file, label) {
-  if (!file || !label || /[\x00-\x1f]/.test(file)) return label;
+  if (!file || !label || /[\x00-\x1f\x7f]/.test(file)) return label;
   const url = pathToFileURL(file);
   const editor = (
     process.env.TRIA_IDE ||

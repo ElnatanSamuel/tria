@@ -3,11 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { attach } from "../agents/engines.mjs";
-export const spool = fs.mkdtempSync(path.join(os.tmpdir(), "tria-paste-"));
+let spool;
 const owned = new Set();
 process.on("exit", () => {
   discard();
-  fs.rmSync(spool, { force: true, recursive: true });
+  if (spool) fs.rmSync(spool, { force: true, recursive: true });
 });
 export function discard(files) {
   for (const f of files ? files.map((x) => x.f) : [...owned])
@@ -24,6 +24,7 @@ export function receive(file) {
 export function paste(allowText = false) {
   if (process.platform !== "darwin")
     throw Error("Use /attach followed by an image or audio path.");
+  spool ||= fs.mkdtempSync(path.join(os.tmpdir(), "tria-paste-"));
   const file = path.join(spool, "clipboard-" + Date.now() + ".png");
   const script = `ObjC.import('AppKit')
  function run(args){

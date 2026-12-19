@@ -175,19 +175,20 @@ export async function testMcp(url, signal) {
     capabilities: {},
     clientInfo: { name: "tria", version: "0.8.0-beta.2" },
   });
-  headers["MCP-Protocol-Version"] = hello.protocolVersion;
+  if (hello.protocolVersion)
+    headers["MCP-Protocol-Version"] = hello.protocolVersion;
   await rpc("notifications/initialized", {}, true);
   const names = [];
   let cursor;
   if (hello.capabilities?.tools)
     do {
       const page = await rpc("tools/list", cursor ? { cursor } : {});
-      names.push(...page.tools.map((t) => t.name));
+      names.push(...(page.tools || []).map((t) => t.name));
       cursor = page.nextCursor;
     } while (cursor && id < 12);
   return (
     "Connected · " +
-    hello.serverInfo.name +
+    (hello.serverInfo?.name || "MCP server") +
     " · " +
     names.length +
     " tools" +

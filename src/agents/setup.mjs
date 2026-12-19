@@ -27,7 +27,7 @@ export function hasRtk() {
 }
 
 // Hand terminal ownership to Google for prompts that its JSON stream cannot answer.
-export function openGoogle({ agent, id, model, flags }) {
+export function openGoogle({ agent, model, flags }) {
   if (!["gemini", "agy"].includes(agent))
     throw Error("Unsupported native handoff");
   const result = spawnSync(

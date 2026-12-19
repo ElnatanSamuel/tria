@@ -33,7 +33,9 @@ export async function codexReply(method, p, mode, ask, manualCommands = false) {
     return { permissions: granted ? p.permissions : {}, scope: "turn" };
   }
   if (method === "mcpServer/elicitation/request") return mcpForm(p, ask);
-  throw Error("Unsupported app-server request: " + method);
+  throw Object.assign(Error("Unsupported app-server request: " + method), {
+    code: -32601,
+  });
 }
 export async function codexTurn({
   model,
@@ -121,14 +123,22 @@ export async function codexTurn({
       if (msg.method && msg.id != null) {
         if (p.itemId && changes.has(p.itemId))
           p.changes = changes.get(p.itemId);
-        const result = await codexReply(
-          msg.method,
-          p,
-          mode,
-          ask,
-          manualCommands,
-        );
-        send({ id: msg.id, result });
+        try {
+          const result = await codexReply(
+            msg.method,
+            p,
+            mode,
+            ask,
+            manualCommands,
+          );
+          send({ id: msg.id, result });
+        } catch (err) {
+          if (err?.code !== -32601) throw err;
+          send({
+            id: msg.id,
+            error: { code: -32601, message: err.message },
+          });
+        }
         continue;
       }
       if (msg.error) throw Error(msg.error.message);

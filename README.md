@@ -48,7 +48,8 @@ Tria cuts token usage out of the box across **all four agents** (Codex, Claude C
 | `Shift+Tab` | Cycle supported permission modes (`mode: <current>` in footer), skipping Full Access. |
 | `Ctrl+R` or `/transcribe` | Record a draft. Finish with Enter or Ctrl+R. Esc discards the recording. Use `/voice` to select an engine. |
 | `Ctrl+A` or `/attach` | Choose a file, paste an image, or remove one. Backspace on an empty draft removes the last attachment. ⌘V pastes text or file paths. Clipboard images require a terminal that forwards ⌘V or the Paste image menu. |
-| `Ctrl+O` / `/files` | Enable or disable the touched-files diff pane (stays open across restarts until disabled; `Ctrl+↑`/`↓` switches files). |
+| `Ctrl+O` / `/files` | Enable or disable the touched-files diff pane (stays open across restarts until disabled; click a file or use `Shift+↑`/`↓` to switch files). |
+| `Jump to bottom ↓` | Click the bottom-right badge or press `End` to jump back to the latest message when scrolled up. |
 | `Ctrl+T` | Expand tool activity and longer diffs. |
 | `Ctrl+K` or `/tasks` | See the current agent and its latest activity. Stop the agent or cancel an independent check such as `/usage`, `/doctor`, `/diff`, `/rtk`, `/mcp list` or `/mcp test`. Provider commands stop with their agent turn. |
 | `Esc` or `/stop` | Stop the current agent and pause the queue. Existing edits remain. |
@@ -112,11 +113,13 @@ Use `TRIA_LOGO=0 tria` if your font displays boxes.
 
 ```
 src/
-  ui/       tria.jsx, Chat.jsx, Prompt.jsx, Dialog.jsx, menus.mjs, transcript.mjs, clipboard.mjs
-  agents/   engines.mjs, codex-turn.mjs, account.mjs, interaction.mjs, providers.mjs, profiles.mjs, setup.mjs
-  core/     workflow.mjs, project.mjs, store.mjs, checkpoint.mjs, tools.mjs, prompts.mjs, media.mjs, controls.mjs, usage.mjs, brand.mjs
+  ui/       tria.jsx, Chat.jsx, Prompt.jsx, Dialog.jsx, VoiceInput.jsx, menus.mjs, transcript.mjs, clipboard.mjs, workflows.mjs, dictation.mjs, whisper.mjs, approval.mjs, effort.mjs, links.mjs
+  agents/   engines.mjs, agy-turn.mjs, codex-turn.mjs, account.mjs, activity.mjs, effort.mjs, interaction.mjs, manual.mjs, providers.mjs, profiles.mjs, setup.mjs
+  core/     workflow.mjs, flow-store.mjs, project.mjs, store.mjs, checkpoint.mjs, changes.mjs, diagnostics.mjs, progress.mjs, tasks.mjs, tools.mjs, prompts.mjs, media.mjs, controls.mjs, update.mjs, usage.mjs, brand.mjs
+  fonts/    install.mjs, NotoSerifEthiopic-VF.ttf
+  voice/    main.swift, build.sh, convert_amharic.py
 dist/       esbuild output (gitignored)
-tests/      tests.mjs, interaction.test.mjs, test-sandbox.mjs
+tests/      tests.mjs, interaction.test.mjs, test-sandbox.mjs, live.mjs, mcp-probe.mjs
 ```
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md). Source code uses the [ISC license](LICENSE).

@@ -94,6 +94,7 @@ function format(s) {
             }) +
             "\n"
           );
+        if (t.type === "hr") return chalk.dim("───") + "\n";
         if (t.type === "heading")
           return (
             (purple.startsWith("#") ? chalk.bold.hex(purple) : chalk.bold.cyan)(
@@ -755,10 +756,38 @@ function App() {
         app.exit();
         return;
       }
-      if (k.ctrl && s === "b") return toggleMouse(!db.mouseScroll);
+      if (k.ctrl && s === "b") return toggleMouse(db.mouseScroll === false);
       const wheel = s.match(/^\x1b?\[<(64|65);\d+;\d+M$/);
       if (wheel) {
         scrollChat(wheel[1] === "64" ? 3 : -3);
+        return;
+      }
+      const click = s.match(/^\x1b?\[<0;(\d+);(\d+)M$/);
+      if (click) {
+        const col = Number(click[1]),
+          row = Number(click[2]);
+        if (row >= size.rows) {
+          setScrollOffset(0);
+          return;
+        }
+        if (
+          showFiles &&
+          col > size.cols - paneWidth &&
+          row >= 2 &&
+          row < 2 + touchedFiles.length
+        ) {
+          setFileIdx(row - 2);
+          return;
+        }
+        return;
+      }
+      if (
+        s === "\x1b[F" ||
+        s === "\x1b[4~" ||
+        s === "\x1b[1;5F" ||
+        k.end
+      ) {
+        setScrollOffset(0);
         return;
       }
       if (
@@ -1056,7 +1085,8 @@ function App() {
       if (cmd === "/export") {
         if (access === "plan") throw Error("Leave Plan mode before exporting.");
         const file = arg || "tria-chat-" + Date.now() + ".md";
-        inspect(file);
+        if (inspect(file) !== null)
+          throw Error("Export destination already exists.");
         fs.writeFileSync(
           file,
           "# " +
@@ -1908,8 +1938,14 @@ function App() {
     log.length === 1 && log[0].id === 0 && !busy && !clampedScroll;
   return (
     <Box flexDirection="column" height={size.rows} width={size.cols}>
-      <Box flexDirection="row" flexGrow={1} overflow="hidden" key={screen}>
-        <Box flexDirection="column" flexGrow={1} overflow="hidden">
+      <Box flexDirection="row" height={viewRows} overflow="hidden" key={screen}>
+        <Box
+          flexDirection="column"
+          width={size.cols - paneWidth}
+          height={viewRows}
+          overflow="hidden"
+          flexShrink={0}
+        >
           {welcome ? (
             <Message
               entry={log[0]}
@@ -1957,7 +1993,7 @@ function App() {
               color={mint}
               width={size.cols - 6}
               rows={dialogRows}
-              wheelMode={db.mouseScroll === true}
+              wheelMode={db.mouseScroll !== false}
               onPasteCommand={pasteText}
               pageChat={(up) =>
                 scrollChat((up ? 1 : -1) * Math.max(1, viewRows - 1))
@@ -2072,7 +2108,7 @@ function App() {
                       busy
                         ? "Type to queue next message…"
                         : "Ask anything…  / commands · Ctrl+A attach · Ctrl+R talk · Ctrl+B " +
-                          (db.mouseScroll === true ? "select" : "wheel")
+                          (db.mouseScroll !== false ? "select" : "wheel")
                     }
                   />
                 )}
@@ -2160,7 +2196,7 @@ else if (process.argv[2] === "--usage") {
 else {
   const enterShell = () =>
     process.stdout.write(
-      "\x1b[?1049h" + mouseMode(db.mouseScroll === true) + "\x1b[2J\x1b[H",
+      "\x1b[?1049h" + mouseMode(db.mouseScroll !== false) + "\x1b[2J\x1b[H",
     );
   const leaveShell = () =>
     process.stdout.write("\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l");
