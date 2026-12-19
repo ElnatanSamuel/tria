@@ -100,8 +100,7 @@ export async function questions(items, ask) {
 }
 export async function permission(ask, tool, details) {
   const raw = JSON.stringify(details, null, 2);
-  const body =
-    raw.length > 12000 ? raw.slice(0, 12000) + "\n… (truncated)" : raw;
+  const body = raw;
   return (
     (await ask({
       title: "Approve " + tool + " once?",
@@ -110,7 +109,124 @@ export async function permission(ask, tool, details) {
     })) === 1
   );
 }
-export async function claudeControl(req, ask, mode) {
+// ACP and Claude can represent a text search as shell execution. Recognize
+// literal arguments only. The provider still needs a one-time approval.
+const searchFlags = new Set([
+  "--files",
+  "--hidden",
+  "--line-number",
+  "--column",
+  "--fixed-strings",
+  "--ignore-case",
+  "--smart-case",
+  "--case-sensitive",
+  "--word-regexp",
+  "--files-with-matches",
+  "--count",
+  "--no-heading",
+  "--heading",
+  "--multiline",
+  "--no-config",
+  "--no-filename",
+  "--with-filename",
+  "--only-matching",
+]);
+const searchValues = new Set([
+  "-g",
+  "--glob",
+  "-t",
+  "--type",
+  "-e",
+  "--regexp",
+  "-A",
+  "-B",
+  "-C",
+  "--context",
+  "--before-context",
+  "--after-context",
+  "-m",
+  "--max-count",
+]);
+
+const grepFlags = new Set([
+  "--recursive",
+  "--line-number",
+  "--ignore-case",
+  "--fixed-strings",
+  "--extended-regexp",
+  "--invert-match",
+  "--word-regexp",
+  "--count",
+  "--files-with-matches",
+  "--with-filename",
+  "--only-matching",
+]);
+
+export function readCommand(command) {
+  if (command === "pwd") return true;
+  if (
+    typeof command !== "string" ||
+    /[\x00-\x1f\x7f]/.test(command) ||
+    command.length > 12000
+  )
+    return false;
+  const binary = /^(rg|grep|\/usr\/bin\/grep|\/bin\/grep) +/.exec(command)?.[1];
+  if (!binary) return false;
+  const grep = binary !== "rg";
+  // A quoted | is a regex alternative. An unquoted | begins a pipeline.
+  const literal =
+    / +(?:'([^']*)'|"((?:[^"\\$`]|\\[^$`])*)"|([\w./:@,+-]+))(?= |$)/y;
+  let at = binary.length,
+    options = true,
+    needsValue = false,
+    search = false;
+  while (at < command.length) {
+    literal.lastIndex = at;
+    const match = literal.exec(command);
+    if (!match) return false;
+    at = literal.lastIndex;
+    const arg = match[1] ?? match[2] ?? match[3];
+    if (needsValue) {
+      needsValue = false;
+      continue;
+    }
+    if (!options || !arg.startsWith("-")) {
+      search = true;
+      continue;
+    }
+    if (arg === "--") {
+      options = false;
+      continue;
+    }
+    if (
+      searchValues.has(arg) &&
+      !(grep && ["-g", "--glob", "-t", "--type"].includes(arg))
+    ) {
+      needsValue = true;
+      if (arg === "-e" || arg === "--regexp") search = true;
+      continue;
+    }
+    if (grep) {
+      if (
+        !grepFlags.has(arg) &&
+        !/^-[rRnhiIsFwxlcoHEGvqaL]+$/.test(arg) &&
+        !/^-[ABCm]\d+$/.test(arg) &&
+        !/^--(?:include|exclude|exclude-dir)=.+$/.test(arg)
+      )
+        return false;
+      continue;
+    }
+    if (arg === "--files") search = true;
+    if (
+      !searchFlags.has(arg) &&
+      !/^-[niIsSFwxlcoUHN]+$/.test(arg) &&
+      !/^-[ABCm]\d+$/.test(arg)
+    )
+      return false;
+  }
+  return search && !needsValue;
+}
+export async function claudeControl(req, ask, mode, manualCommands = false) {
   if (req.subtype !== "can_use_tool")
     throw Error("Unsupported Claude control request.");
   const input = req.input || {};
@@ -126,13 +242,26 @@ export async function claudeControl(req, ask, mode) {
       },
     };
   }
-  if (mode === "plan")
+  if (
+    manualCommands &&
+    req.tool_name === "Bash" &&
+    typeof input.command === "string" &&
+    input.command.trim()
+  ) {
+    if (await permission(ask, "Bash (may change files)", input))
+      return { behavior: "allow", updatedInput: input };
+    return { behavior: "deny", message: "Permission denied for Bash." };
+  }
+  const readOnly =
+    ["Read", "Glob", "Grep", "LS"].includes(req.tool_name) ||
+    (req.tool_name === "Bash" && readCommand(input.command));
+  if (mode === "plan" && !readOnly)
     return {
       behavior: "deny",
       message:
         "Blocked in plan mode (read-only): " +
         req.tool_name +
-        ". Switch mode with Shift+Tab or use a code step.",
+        ". Use Read, Glob or Grep for inspection.",
     };
   if (await permission(ask, req.tool_name, input))
     return { behavior: "allow", updatedInput: input };

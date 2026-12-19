@@ -168,7 +168,7 @@ export async function workflowMenu({
   };
   let original, name, steps;
   if (!start) {
-    const pick = await choose("Workflows · this project", [
+    const pick = await choose("Workflows · all projects", [
       "Create workflow…",
       "Plan → Code → Review · default settings",
       "Run default workflow…",
@@ -192,7 +192,10 @@ export async function workflowMenu({
       if (next === 0) return set("/" + name + " ");
       if (next === 4) {
         if (
-          (await choose("Delete /" + name + "?", ["Cancel", "Delete"])) === 1
+          (await choose("Delete /" + name + " from all projects?", [
+            "Cancel",
+            "Delete",
+          ])) === 1
         ) {
           delete db.flows[name];
           save();
@@ -292,7 +295,7 @@ export async function workflowMenu({
       db.flows[name] = steps;
       save();
       add(
-        "Saved /" + name,
+        "Saved for all projects · /" + name,
         steps.map((s, i) => i + 1 + ". " + describe(s)).join("\n") +
           "\n\nRun /" +
           name +

@@ -9,6 +9,8 @@ const immediate = new Set([
   "/files",
   "/help",
   "/tasks",
+  "/transcribe",
+  "/voice",
   "/queue",
   "/stop",
   "/next",

@@ -31,7 +31,7 @@ Ordinary text questions stay chat messages. Antigravity uses its interactive ACP
 
 ### Resume
 
-Tria reopens the latest saved project chat. /resume switches chats. /sessions lists native IDs returned by the CLIs. Each chat keeps separate provider sessions by agent, model selection and role, except the prompt editor. Only successful turns that report an ID can resume. Native sessions receive recent intervening context. Switch to the same provider and model to continue its thread. If the provider has removed a thread, use /detach to forget all native IDs in this chat while keeping the local history. /new starts an empty chat. Older 0.5 chats have only local history until new turns create native sessions. The Custom Gateway profile always requires explicit selection.
+Tria reopens the latest saved project chat unless you started a fresh chat. /clear resets the conversation, including native thread references, even across restart. Earlier chats remain in /resume. Usage totals and provider quotas do not reset. /resume switches chats. /sessions lists native IDs returned by the CLIs. Each chat keeps separate provider sessions by agent, model selection and role, except the prompt editor. Only successful turns that report an ID can resume. Native sessions receive recent intervening context. Switch to the same provider and model to continue its thread. If the provider has removed a thread, use /detach to forget all native IDs in this chat while keeping the local history. /new starts an empty chat. Older 0.5 chats have only local history until new turns create native sessions. The Custom Gateway profile always requires explicit selection.
 
 ## Daily use
 
@@ -85,7 +85,7 @@ List snapshots with `git for-each-ref --sort=-refname --format='%(refname)' refs
 
 ### Custom workflows
 
-Open `/workflow new` and choose Blank, Audit → Fix or Plan → Code → Review. Pick an agent and model for each step. In the step list, choose a row to change its skill, instructions, permissions or position. Select **Save workflow** to register the slash command for this project.
+Open `/workflow new` and choose Blank, Audit → Fix or Plan → Code → Review. Pick an agent and model for each step. In the step list, choose a row to change its skill, instructions, permissions or position. Select **Save workflow** to register the slash command across projects on this computer.
 
 Audit → Fix uses `/ponytail-audit` if installed and otherwise starts with written audit instructions. Save the starter as `/audit-fix`, then try `/audit-fix focus on tests in src/ui`. The first step reads the project. Tria passes the findings to the fixer and asks before starting the edit step. Manual mode still asks before applying each proposal. Plan mode stops before the first editing step.
 
@@ -95,7 +95,7 @@ Use `/workflows` to run, edit, reorder, rename, duplicate or remove saved comman
 
 ### Selecting and copying
 
-Drag over visible chat text for native terminal highlighting. Copy with Cmd+C on macOS or Ctrl+Shift+C in most Linux terminals. Ctrl+C exits Tria. Use Page Up and Page Down to scroll. `/mouse scroll` enables wheel capture, which can interfere with selection. `/mouse select` restores native selection.
+Drag over visible chat text for native terminal highlighting. Copy with Cmd+C on macOS or Ctrl+Shift+C in most Linux terminals. Ctrl+C exits Tria. Use plain arrows or Page Up and Page Down to scroll chat. Shift+Up and Shift+Down recall prompts. `/mouse scroll` enables wheel capture, which can interfere with selection. `/mouse select` restores native selection.
 
 Ctrl+Y copies the last completed answer. `/copy` offers the last question, last answer or entire saved conversation. The direct commands are `/copy question`, `/copy answer`, and `/copy all`. Linux needs wl-copy, xclip or xsel for these shortcuts.
 

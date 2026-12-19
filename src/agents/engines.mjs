@@ -417,6 +417,7 @@ export function run(
               o.request,
               options.ask,
               options.mode,
+              options.manualCommands,
             );
             p.stdin.write(
               JSON.stringify({

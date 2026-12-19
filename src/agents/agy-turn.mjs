@@ -1,3 +1,4 @@
+import { readCommand } from "./interaction.mjs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { envFor } from "./profiles.mjs";
@@ -10,6 +11,7 @@ export async function permissionReply(
   ask,
   platform = process.platform,
   onDeny,
+  manualCommands = false,
 ) {
   const { toolCall: tool = {}, options = [] } = params;
   const once = options.find((o) => o.kind === "allow_once");
@@ -23,13 +25,13 @@ export async function permissionReply(
   if (mode === "plan" && !["read", "search", "fetch"].includes(tool.kind)) {
     const command =
       tool.rawInput?.CommandLine ?? tool.rawInput?.command ?? tool.title;
-    // ACP labels file enumeration as execute. Still require an explicit one-time grant.
-    const listing =
-      typeof command === "string" &&
-      /^rg --files(?: --hidden)?(?: -g '![a-zA-Z0-9_.*?/-]+')*(?: \.)?$/.test(
-        command,
-      );
-    if (tool.kind !== "execute" || !(listing || command === "pwd"))
+    if (
+      tool.kind !== "execute" ||
+      typeof command !== "string" ||
+      !command.trim() ||
+      (!manualCommands && !readCommand(command)) ||
+      (tool.rawInput?.command != null && tool.rawInput.command !== command)
+    )
       return fail(
         "Read-only step blocked " +
           toolLabel +
@@ -48,9 +50,11 @@ export async function permissionReply(
   const details = rawDetails;
   const choice = await ask({
     title:
-      (mode === "plan" && !["read", "search", "fetch"].includes(tool.kind)
-        ? "Antigravity (plan mode) · "
-        : "Antigravity · ") + toolLabel,
+      manualCommands && tool.kind === "execute"
+        ? "Antigravity · Run command once? May change files"
+        : (mode === "plan" && !["read", "search", "fetch"].includes(tool.kind)
+            ? "Antigravity (plan mode) · "
+            : "Antigravity · ") + toolLabel,
     details,
     items: ["Deny", "Allow once"],
   });
@@ -61,6 +65,7 @@ export async function permissionReply(
 
 export async function agyTurn({
   model,
+  manualCommands,
   effort,
   prompt,
   mode,
@@ -155,6 +160,7 @@ export async function agyTurn({
               (reason) => {
                 deniedReason = reason;
               },
+              manualCommands,
             );
             signal.throwIfAborted();
             if (result.outcome.outcome === "cancelled") denied = true;

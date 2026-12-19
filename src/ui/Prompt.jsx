@@ -43,7 +43,13 @@ export default function Prompt({
     )
       return;
     if (/\x1b?\[<\d+;\d+;\d+[mM]/.test(s) || k.pageUp || k.pageDown) return;
-    if ((k.upArrow || k.downArrow) && !browsingCommands && history.length) {
+    if (
+      k.shift &&
+      !k.ctrl &&
+      (k.upArrow || k.downArrow) &&
+      !browsingCommands &&
+      history.length
+    ) {
       const state = recall.current;
       if (!state.offset) state.draft = buffer.current;
       state.offset = Math.max(

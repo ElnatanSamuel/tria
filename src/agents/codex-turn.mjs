@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { envFor } from "./profiles.mjs";
 import { codexPolicy, permission, questions, mcpForm } from "./interaction.mjs";
 
-export async function codexReply(method, p, mode, ask) {
+export async function codexReply(method, p, mode, ask, manualCommands = false) {
   if (method === "item/tool/requestUserInput") {
     const replies = await questions(p.questions, ask);
     return {
@@ -20,7 +20,11 @@ export async function codexReply(method, p, mode, ask) {
       "item/commandExecution/requestApproval",
     ].includes(method)
   ) {
-    const permit = mode !== "plan" && (await permission(ask, method, p));
+    const permit =
+      (mode !== "plan" ||
+        (manualCommands &&
+          method === "item/commandExecution/requestApproval")) &&
+      (await permission(ask, method, p));
     return { decision: permit ? "accept" : "decline" };
   }
   if (method === "item/permissions/requestApproval") {
@@ -42,6 +46,7 @@ export async function codexTurn({
   onThinking,
   ask,
   mode,
+  manualCommands,
   id,
 }) {
   signal.throwIfAborted();
@@ -116,7 +121,13 @@ export async function codexTurn({
       if (msg.method && msg.id != null) {
         if (p.itemId && changes.has(p.itemId))
           p.changes = changes.get(p.itemId);
-        const result = await codexReply(msg.method, p, mode, ask);
+        const result = await codexReply(
+          msg.method,
+          p,
+          mode,
+          ask,
+          manualCommands,
+        );
         send({ id: msg.id, result });
         continue;
       }
@@ -130,7 +141,7 @@ export async function codexTurn({
             config: { "features.default_mode_request_user_input": true },
             cwd: process.cwd(),
             ...(model ? { model } : {}),
-            ...codexPolicy(mode),
+            ...codexPolicy(manualCommands ? "manual" : mode),
           });
         } else if (stage === 3) {
           threadId = msg.result.thread.id;

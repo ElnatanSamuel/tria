@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import VoiceInput from "./VoiceInput.mjs";
+import { whisperConfig } from "./whisper.mjs";
+import { dictate, appendTranscript } from "./dictation.mjs";
 import { BackgroundTasks, commandRoute } from "../core/tasks.mjs";
 import { mcp, mcpArgs } from "../core/tools.mjs";
 import { selectEffort } from "./effort.mjs";
@@ -65,10 +68,10 @@ import {
   exec,
 } from "../agents/engines.mjs";
 process.umask(0o077);
-const { db, save } = openProject();
+const { db, save, refreshFlows } = openProject();
 if (!process.env.TRIA_IDE && db.editor) process.env.TRIA_IDE = db.editor;
 let activated = null;
-let session = db.sessions[0] || { turns: [], notes: "" };
+let session = (!db.freshChat && db.sessions[0]) || { turns: [], notes: "" };
 let controller,
   seq = 0,
   pending;
@@ -139,6 +142,56 @@ function App() {
 
   const [theme, paint] = useState(db.theme || "Dark");
   const [dialog, openDialog] = useState(null);
+  const [voiceStatus, voiceState] = useState("");
+  const [voiceFrame, frame] = useState(null);
+  const recording = React.useRef(null);
+  useEffect(
+    () => () => {
+      recording.current?.cancel();
+      recording.current = null;
+    },
+    [],
+  );
+  useEffect(() => {
+    if (dialog && recording.current) recording.current.cancel();
+  }, [dialog]);
+  async function toggleRecording() {
+    if (recording.current) return recording.current.finish();
+    let active;
+    try {
+      frame({ levels: [], partial: "", started: Date.now() });
+      voiceState("Preparing microphone");
+      active = dictate(
+        voiceState,
+        undefined,
+        db.voiceEngine,
+        ({ level, partial, language }) => {
+          if (recording.current !== active) return;
+          frame((f) => ({
+            ...f,
+            language: language ?? f.language,
+            partial: partial ?? f.partial,
+            levels:
+              level === undefined ? f.levels : [...f.levels.slice(-33), level],
+          }));
+        },
+        db.voiceLanguage,
+      );
+      recording.current = active;
+      const transcript = await active.result;
+      if (transcript && recording.current === active) {
+        set((previous) => appendTranscript(previous, transcript));
+        selectCommand(0);
+      }
+    } catch (e) {
+      add("Dictation", safe(e.message));
+    } finally {
+      if (recording.current === active || !active) {
+        recording.current = null;
+        voiceState("");
+      }
+    }
+  }
   const [, redraw] = useState(0);
   const [size, setSize] = useState(() => ({
     rows: process.stdout.rows || 24,
@@ -198,6 +251,7 @@ function App() {
       menu ||
       dialog ||
       paused ||
+      voiceStatus ||
       !promptQueue.length ||
       promptQueueRef.current !== promptQueue
     )
@@ -205,7 +259,7 @@ function App() {
     const [next, ...rest] = promptQueue;
     updateQueue(rest);
     void submitRef.current(next, true, true);
-  }, [busy, menu, dialog, paused, promptQueue]);
+  }, [busy, menu, dialog, paused, promptQueue, voiceStatus]);
   function stopTurn(advance = false, owner = controller) {
     if (owner !== controller) return;
     if (advance && !promptQueueRef.current.length)
@@ -371,7 +425,7 @@ function App() {
       body: session.turns.length
         ? "Resumed · " + session.turns[0].q.slice(0, 48)
         : installed.length
-          ? "Type / for commands & skills    ↑↓ history    Shift+Tab mode"
+          ? "Type / for commands & skills    Shift+↑↓ history    Shift+Tab mode"
           : "Use /tools → auth to set up your first agent.",
     },
   ]);
@@ -564,9 +618,57 @@ function App() {
     }
     return "";
   }
+  function voiceMenu(arg = "") {
+    const choices = [
+      { id: "en", label: "Whisper · English", engine: "whisper" },
+      { id: "am", label: "Whisper · አማርኛ (Amharic)", engine: "whisper" },
+      { id: "apple", label: "Apple · Mac system language", engine: "apple" },
+    ];
+    const selected =
+      db.voiceEngine === "apple"
+        ? "apple"
+        : db.voiceLanguage ||
+          process.env.TRIA_WHISPER_LANGUAGE ||
+          (whisperConfig() ? "en" : "apple");
+    const available = (choice) =>
+      choice.engine === "apple" || !!whisperConfig(choice.id);
+    const apply = (choice) => {
+      if (!choice)
+        return add("Dictation", "Choose /voice am, /voice en or /voice apple.");
+      if (!available(choice))
+        return add(
+          "Whisper",
+          choice.id === "am"
+            ? "Place an Amharic Whisper model at ~/.tria-cli/voice/ggml-amharic.bin and install whisper-cli. See README for setup."
+            : "Install whisper-cli and set TRIA_WHISPER_MODEL to the absolute model path.",
+        );
+      db.voiceEngine = choice.engine;
+      db.voiceLanguage = choice.engine === "apple" ? undefined : choice.id;
+      save();
+      add("Dictation", choice.label + " · Ctrl+R to record");
+    };
+    if (arg)
+      return apply(choices.find((choice) => choice.id === arg.toLowerCase()));
+    pick(
+      "Dictation · engine and language",
+      choices.map(
+        (choice) =>
+          (choice.id === selected ? "● " : "  ") +
+          choice.label +
+          (available(choice) ? "" : " · setup required"),
+      ),
+      (_, i) => apply(choices[i]),
+    );
+  }
   function attachments() {
     const choices = [
       ["Choose image or audio from files…", pickFile],
+      ...(process.platform === "darwin"
+        ? [
+            ["Transcribe microphone · Ctrl+R", toggleRecording],
+            ["Dictation language and engine…", () => voiceMenu()],
+          ]
+        : []),
       ...(process.platform === "darwin"
         ? [["Paste image from clipboard", () => pasteImage()]]
         : []),
@@ -647,6 +749,7 @@ function App() {
         return;
       }
       if (k.ctrl && s === "c") {
+        recording.current?.cancel();
         background.stopAll();
         controller?.abort();
         app.exit();
@@ -679,6 +782,12 @@ function App() {
           dialogInput.current?.(s, k);
         return;
       }
+      if (!menu && k.ctrl && s === "r") return void toggleRecording();
+      if (recording.current) {
+        if (k.escape) recording.current.cancel();
+        if (k.return) recording.current.finish();
+        return;
+      }
       if (k.ctrl && s === "t") {
         setExpanded((v) => !v);
         setScrollOffset(0);
@@ -706,6 +815,9 @@ function App() {
         );
         return;
       }
+      // Some alternate-screen terminals send cursor keys for wheel movement.
+      if (!k.shift && !k.ctrl && (k.upArrow || k.downArrow))
+        return scrollChat(k.upArrow ? 1 : -1);
       if (k.ctrl && s === "k") return taskMenu();
       if (busy || controller) {
         if (k.escape) stopTurn();
@@ -736,11 +848,7 @@ function App() {
         return;
       }
       if (showFiles && !menu && !suggestions.length && !draft) {
-        if (
-          (k.ctrl || k.shift) &&
-          (k.upArrow || k.downArrow) &&
-          touchedFiles.length
-        ) {
+        if (k.ctrl && (k.upArrow || k.downArrow) && touchedFiles.length) {
           setFileIdx((i) =>
             moveSelection(i, k.upArrow ? -1 : 1, touchedFiles.length),
           );
@@ -859,6 +967,8 @@ function App() {
     let stageEvents = [];
     let startedTask = false;
     try {
+      if (cmd === "/voice") return voiceMenu(arg);
+      if (cmd === "/transcribe") return void toggleRecording();
       if (cmd === "/tasks") return taskMenu();
       if (cmd === "/queue") return queueMenu();
       if (cmd === "/next" || cmd === "/stop") return stopTurn(cmd === "/next");
@@ -971,6 +1081,7 @@ function App() {
         )
           return;
         db.sessions = db.sessions.filter((s) => s !== session);
+        db.freshChat = true;
         save();
         session = { turns: [], notes: "" };
         remember([]);
@@ -1158,6 +1269,7 @@ function App() {
         (cmd === "/workflow" && (!arg || arg === "new"))
       ) {
         try {
+          refreshFlows();
           return await workflowMenu({
             db,
             ask,
@@ -1293,7 +1405,12 @@ function App() {
         trusted.current = "";
         discard(files);
         queue([]);
-        return add("Fresh chat", "Earlier chats remain in /resume.");
+        db.freshChat = true;
+        save();
+        return add(
+          "Fresh chat",
+          "Next message starts a new provider thread. Usage totals stay unchanged. Earlier chats are in /resume.",
+        );
       }
       if (cmd === "/resume" || cmd === "/search") {
         if (cmd === "/search" && !arg) return set("/search ");
@@ -1312,6 +1429,12 @@ function App() {
           ),
           (_, i) => {
             session = matches[i];
+            delete db.freshChat;
+            db.sessions = [
+              session,
+              ...db.sessions.filter((s) => s !== session),
+            ];
+            save();
             write([]);
             remember(historyOf(session));
             trusted.current = "";
@@ -1372,6 +1495,7 @@ function App() {
             : "";
       let skill = "",
         q = ["/plan", "/team", "/workflow"].includes(cmd) ? arg : input;
+      if (cmd.startsWith("/")) refreshFlows();
       const custom =
         cmd.startsWith("/") &&
         cmd !== "/skill" &&
@@ -1602,6 +1726,7 @@ function App() {
               ?.filter((s) => !["Thinking", "Progress"].includes(s.title))
               .map(({ title, detail }) => ({ title, detail })),
           });
+          delete db.freshChat;
           db.sessions = [session, ...db.sessions.filter((s) => s !== session)];
           save();
           void refreshTouched();
@@ -1704,7 +1829,7 @@ function App() {
   }
   const start = Math.max(0, idx - 5);
   const [selection, selectCommand] = useState(0);
-  const suggestions = matchesFor(draft);
+  const suggestions = voiceStatus ? [] : matchesFor(draft);
   const active = selection % suggestions.length || 0;
   const page = Math.min(6, Math.max(2, size.rows - 13));
   const first = Math.max(0, Math.min(active - 2, suggestions.length - page));
@@ -1718,9 +1843,11 @@ function App() {
     loadedModelsLabel +
     (skillNames.length ? "  ·  " + skillNames.length + " skills" : "");
   const dialogRows = Math.max(7, Math.min(18, size.rows - files.length - 10));
+  const voiceRows = Math.max(2, Math.min(8, Math.floor(size.rows / 4)));
   const chromeRows =
     4 +
     files.length +
+    (voiceStatus ? voiceRows + 1 : 0) +
     (busy ? 1 : 0) +
     (promptQueue.length ? 1 : 0) +
     (background.jobs.size ? 1 : 0) +
@@ -1890,53 +2017,65 @@ function App() {
                 </Text>
               )}
               <Box>
-                <Text color={purple} bold>
-                  ❯{" "}
-                </Text>
-                <TextInput
-                  value={draft}
-                  onPasteCommand={
-                    busy
-                      ? pasteText
-                      : process.platform === "darwin"
-                        ? () => pasteImage(true)
-                        : undefined
-                  }
-                  onMediaPath={
-                    !busy
-                      ? (file) => {
-                          try {
-                            enqueue(attach(file));
-                            return true;
-                          } catch {
-                            return false;
-                          }
-                        }
-                      : undefined
-                  }
-                  history={sentHistory}
-                  browsingCommands={suggestions.length > 0}
-                  onChange={(v) => {
-                    selectCommand(0);
-                    set(v);
-                  }}
-                  onSubmit={(line) => {
-                    const matches = matchesFor(line);
-                    const choice = matches[line === draft ? active : 0];
-                    selectCommand(0);
-                    if (choice && loadedSkills.has(choice)) {
-                      set("/" + choice + " ");
-                      return;
+                {!voiceStatus && (
+                  <Text color={purple} bold>
+                    ❯{" "}
+                  </Text>
+                )}
+                {voiceStatus ? (
+                  <VoiceInput
+                    status={voiceStatus}
+                    frame={voiceFrame}
+                    rows={voiceRows}
+                    width={Math.max(10, size.cols - 2)}
+                    color={mint}
+                  />
+                ) : (
+                  <TextInput
+                    value={draft}
+                    onPasteCommand={
+                      busy
+                        ? pasteText
+                        : process.platform === "darwin"
+                          ? () => pasteImage(true)
+                          : undefined
                     }
-                    return submit(choice ? "/" + choice : line);
-                  }}
-                  placeholder={
-                    busy
-                      ? "Type to queue next message…"
-                      : "Ask anything…  / commands · Ctrl+A attach · Ctrl+B " +
-                        (db.mouseScroll === true ? "select" : "wheel")
-                  }
-                />
+                    onMediaPath={
+                      !busy
+                        ? (file) => {
+                            try {
+                              enqueue(attach(file));
+                              return true;
+                            } catch {
+                              return false;
+                            }
+                          }
+                        : undefined
+                    }
+                    history={sentHistory}
+                    browsingCommands={suggestions.length > 0}
+                    onChange={(v) => {
+                      selectCommand(0);
+                      set(v);
+                    }}
+                    onSubmit={(line) => {
+                      const matches = matchesFor(line);
+                      const choice = matches[line === draft ? active : 0];
+                      selectCommand(0);
+                      if (choice && loadedSkills.has(choice)) {
+                        set("/" + choice + " ");
+                        return;
+                      }
+                      return submit(choice ? "/" + choice : line);
+                    }}
+                    placeholder={
+                      busy
+                        ? "Type to queue next message…"
+                        : "Ask anything…  / commands · Ctrl+A attach · Ctrl+R talk · Ctrl+B " +
+                          (db.mouseScroll === true ? "select" : "wheel")
+                    }
+                  />
+                )}
               </Box>
             </>
           )}

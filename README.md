@@ -46,14 +46,17 @@ Tria cuts token usage out of the box across **all four agents** (Codex, Claude C
 | --- | --- |
 | `/` | Browse core commands (bare `/` omits saved workflows). Typing a prefix matches commands, auto-loaded skills (amber — inserts `/<skill> ` so you can add context), and saved workflows. |
 | `Shift+Tab` | Cycle supported permission modes (`mode: <current>` in footer), skipping Full Access. |
+| `Ctrl+R` or `/transcribe` | Record a draft. Finish with Enter or Ctrl+R. Esc discards the recording. Use `/voice` to select an engine. |
 | `Ctrl+A` or `/attach` | Choose a file, paste an image, or remove one. Backspace on an empty draft removes the last attachment. ⌘V pastes text or file paths. Clipboard images require a terminal that forwards ⌘V or the Paste image menu. |
-| `Ctrl+O` / `/files` | Enable or disable the touched-files diff pane (stays open across restarts until disabled; `Shift+↑`/`↓` switches files). |
+| `Ctrl+O` / `/files` | Enable or disable the touched-files diff pane (stays open across restarts until disabled; `Ctrl+↑`/`↓` switches files). |
 | `Ctrl+T` | Expand tool activity and longer diffs. |
 | `Ctrl+K` or `/tasks` | See the current agent and its latest activity. Stop the agent or cancel an independent check such as `/usage`, `/doctor`, `/diff`, `/rtk`, `/mcp list` or `/mcp test`. Provider commands stop with their agent turn. |
 | `Esc` or `/stop` | Stop the current agent and pause the queue. Existing edits remain. |
 | `Ctrl+X` or `/next` | Stop the agent and start the next queued prompt. With a paused queue, use `/next` to resume. |
 | `/queue` | View, remove, clear, or immediately run queued prompts. Non-task tools & menus (`/tools`, `/themes`, `/copy`, `/mouse`, `/usage`, etc.) open immediately while busy without queueing. |
 | `/workflow` | Manage, build, or run multi-stage workflows (`plan → code → review`). Prompts to switch agent, retry, skip, or stop if a stage hits a rate/usage limit. |
+| `↑↓` / `Shift+↑↓` | Scroll the chat / recall previous prompts. Plain arrows select options in menus and questions. |
+| `/clear` | Start fresh on the next turn, including new provider threads. Usage totals stay unchanged. `/resume` reopens an older conversation. |
 | `Ctrl+B` or `/mouse select` / `/mouse scroll` | Toggle native selection (default) and wheel scrolling. During questions, Ctrl+P/N scrolls chat and PgUp/Dn scrolls long details. |
 | `/usage` | Print inline token totals and available provider limits. |
 | `/copy` / `Ctrl+Y` | Copy the last reply, question, or full chat. |
@@ -65,6 +68,25 @@ Tria cuts token usage out of the box across **all four agents** (Codex, Claude C
 | `/checkpoint` | Save a Git snapshot of tracked files, including excluded tracked files. |
 
 See the [usage guide](docs/usage.md) for permission modes, questions, attachment support and native session limits.
+
+### Dictate a draft on macOS
+
+Press **Ctrl+R** or choose **Ctrl+A → Transcribe microphone**. The input turns into a live microphone level display with a timer and transcript preview. Press **Ctrl+R** again or **Enter** to append the final text to your draft. **Esc** cancels and keeps your previous draft. Nothing is sent until you submit the draft. Microphone access and the Swift compiler at install time are required.
+
+**Local Whisper** is selected automatically when both whisper-cli and a model are available. On macOS, install `whisper-cpp` with Homebrew and place [the English small Q5 model](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small.en-q5_1.bin) at `~/.tria-cli/voice/ggml-small.en-q5_1.bin`. For other models, set `TRIA_WHISPER_MODEL` to an absolute file path and `TRIA_WHISPER_LANGUAGE` to the language code. Set `TRIA_WHISPER_CLI` for a custom executable path. Whisper previews recent speech locally in short windows and processes the full recording (up to two minutes) when you finish. The preview can change as you speak. Temporary audio files are deleted on completion or cancellation.
+
+Choose a dictation mode with `/voice` or **Ctrl+A → Dictation language and engine**. Tria remembers this choice per project.
+
+- `/voice apple` uses Apple’s on-device recognizer in the Mac system language. It requires Speech Recognition permission and finishes after 55 seconds.
+- `/voice en` uses Whisper in English.
+- The live preview keeps completed phrases and shows up to eight lines. On macOS and Linux, install.sh installs [Noto Serif Ethiopic](src/fonts/OFL.txt) for your user account and adds Nyala and Noto Serif Ethiopic to the default VS Code user settings if VS Code has been set up. Reopen VS Code after installing. Workspace overrides and other terminals control their own fonts. Set `TRIA_FONTS=0` to skip font setup. Uninstalling Tria leaves these user settings and fonts in place.
+- `/voice am` uses Whisper for አማርኛ (Amharic). Use [Amharic Whisper Tiny](https://huggingface.co/b1n1yam/shook-tiny-amharic-stage2-polish/tree/4dc4d84b222a99a21ce71b5d9c41238df4c5d2e3) for better accuracy. With that revision’s weights and [multilingual Whisper](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small-q5_1.bin) downloaded, run `python3 src/voice/convert_amharic.py model.safetensors ggml-small-q5_1.bin ~/.tria-cli/voice/ggml-amharic.bin` from the repository. Alternatively set `TRIA_WHISPER_AM_MODEL` to a compatible local model. Review the live preview and final draft for mistakes.
+
+All three use the same inline waveform, partial transcript, Ctrl+R and Esc controls.
+
+### Reuse a workflow in another folder
+
+Saved slash workflows in `/workflows` are shared across projects on this computer. At first launch Tria imports existing definitions into `~/.tria-cli/workflows.json`. Different definitions with the same name get numbered suffixes. Changes and deletions apply across folders. Chats, provider sessions, permissions and default role settings stay local to each project. A step that references a skill looks it up in the current project or your home skill directories. Install the skill in `~/.tria/skills/<name>/SKILL.md` to use it across projects.
 
 ## Security & privacy
 
@@ -81,7 +103,7 @@ Use `TRIA_LOGO=0 tria` if your font displays boxes.
 ## Troubleshooting
 
 - **No agents detected** — run `command -v codex claude gemini agy` in the same shell. Tria finds executables on `PATH`, not aliases.
-- **`agy` headless permission error** — in headless (`stream-json`) mode, `agy` cannot prompt for command approval under `manual`. Use `Shift+Tab` to switch to `edits` / `auto`, or `/mode full`.
+- **Read-only workflow steps** use Plan permissions even during a Manual or Full Access task. In Manual mode, Tria asks about shell commands submitted for approval by Antigravity, Claude, Custom Gateway and Codex, including chains and redirects. Allow once covers the entire command and can change files even during a read step. Native provider restrictions still apply. Changing permission levels starts a separate native conversation while preserving local history.
 - **RTK setup incomplete** — the CLI runs fine without it. Check `rtk --version` and retry with `tria --rtk`.
 - **Stale provider thread** — use `/detach` to retain local history and start new native sessions.
 - **Uninstall** — remove `~/.local/bin/tria` and `~/.local/share/tria-terminal`. This leaves chat history and separate RTK settings intact.

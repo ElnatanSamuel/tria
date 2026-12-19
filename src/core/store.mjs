@@ -1,3 +1,4 @@
+import { workflowStore } from "./flow-store.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -20,10 +21,16 @@ export function openProject() {
       throw Error("Corrupt project state (" + file + "): " + e.message);
     }
   }
+  const library = workflowStore(home, file);
+  Object.defineProperty(db, "flows", {
+    value: library.flows,
+    enumerable: false,
+  });
   const save = () => {
+    library.save();
     const temp = file + "." + process.pid;
     fs.writeFileSync(temp, JSON.stringify(db), { mode: 0o600 });
     fs.renameSync(temp, file);
   };
-  return { db, save };
+  return { db, save, refreshFlows: library.refresh };
 }

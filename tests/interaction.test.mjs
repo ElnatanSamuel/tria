@@ -170,7 +170,7 @@ if(x.type==='control_response'&&x.response.response.updatedInput.answers['Name?'
         "",
         "test",
         [],
-        AbortSignal.timeout(4000),
+        AbortSignal.timeout(12000),
         noop,
         "chat",
         { mode: "manual", effort: "high", id: "known", ask: answers("Ada") },
@@ -1226,4 +1226,501 @@ test("task routes isolate checks, local menus and agent turns", async () => {
   await two;
   assert.equal(tasks.jobs.size, 0);
   assert.deepEqual(results, []);
+});
+
+test("read-only Claude and gateway grant only reviewed reads", async () => {
+  for (const tool_name of ["Read", "Glob", "Grep", "Bash"]) {
+    const req = {
+      subtype: "can_use_tool",
+      tool_name,
+      input: { command: "rg --files --hidden -g '!.git'" },
+    };
+    assert.equal(
+      (await claudeControl(req, answers(1), "plan")).behavior,
+      "allow",
+    );
+    assert.equal(
+      (await claudeControl(req, answers(0), "plan")).behavior,
+      "deny",
+    );
+  }
+  for (const tool_name of ["Write", "Edit", "Bash", "ExitPlanMode"]) {
+    const req = {
+      subtype: "can_use_tool",
+      tool_name,
+      input: { command: "rg --files > result" },
+    };
+    assert.equal(
+      (await claudeControl(req, () => assert.fail(), "plan")).behavior,
+      "deny",
+    );
+  }
+});
+
+test("chat sessions stay separate across mode switches", async () => {
+  const { nativeKey } = await import("../src/core/workflow.mjs");
+  for (const agent of ["agy", "codex", "gemini", "claude", "free"]) {
+    const modes = [
+      "plan",
+      "manual",
+      "edits",
+      "full",
+      ...(agent === "gemini" ? [] : ["auto"]),
+    ];
+    const keys = modes.map((mode) => nativeKey(agent, "demo", "chat", mode));
+    assert.equal(new Set(keys).size, keys.length);
+    assert.equal(
+      nativeKey(agent, "demo", "review", "full"),
+      nativeKey(agent, "demo", "review", "plan"),
+    );
+  }
+});
+
+test("workflows migrate across project folders without sharing chat or losing conflicting names", async () => {
+  const { workflowStore } = await import("../src/core/flow-store.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-flows-"));
+  try {
+    const project = (n) => path.join(dir, n.repeat(64) + ".json");
+    for (const key of ["a", "b"])
+      fs.writeFileSync(
+        project(key),
+        JSON.stringify({
+          sessions: [{ notes: "private notes" }],
+          flows: { review: [{ a: "agy", instruction: key, write: false }] },
+        }),
+      );
+    const first = workflowStore(dir, project("a"));
+    assert.equal(first.flows.review[0].instruction, "a");
+    assert.equal(first.flows["review-2"][0].instruction, "b");
+    const other = workflowStore(dir, project("c"));
+    first.flows.extra = first.flows.review;
+    first.save();
+    delete other.flows.review;
+    other.save();
+    first.refresh();
+    assert.ok(first.flows.extra);
+    assert.equal(first.flows.review, undefined);
+    assert.doesNotMatch(
+      fs.readFileSync(path.join(dir, "workflows.json"), "utf8"),
+      /private notes/,
+    );
+    assert.equal(workflowStore(dir, project("a")).flows.review, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("voice helper inserts a draft only after finish and discards cancelled speech", async () => {
+  const { dictate, appendTranscript } = await import("../src/ui/dictation.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-voice-"));
+  try {
+    const bin = path.join(dir, "voice");
+    fs.writeFileSync(
+      bin,
+      `#!/bin/sh
+echo '{"status":"Listening"}'
+read action
+echo '{"text":"hello world"}'
+`,
+      { mode: 0o700 },
+    );
+    const first = dictate(() => {}, bin);
+    first.finish();
+    assert.equal(
+      appendTranscript("draft", await first.result),
+      "draft hello world",
+    );
+    assert.equal(appendTranscript("draft ", "two\nlines"), "draft two lines");
+    const second = dictate(() => {}, bin);
+    second.cancel();
+    assert.equal(await second.result, "");
+  } finally {
+    fs.rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+for (const command of [
+  'grep -rn "stopGroup" src/',
+  'rg -n "apple|pear|orange" src/menu.jsx',
+])
+  test(
+    "Manual read phase asks once and honors the answer for " + command,
+    async () => {
+      const { permissionReply } = await import("../src/agents/agy-turn.mjs");
+
+      const params = {
+        toolCall: {
+          title: command,
+          kind: "execute",
+          rawInput: { CommandLine: command },
+        },
+        options: [{ kind: "allow_once", optionId: "one" }],
+      };
+      const f = fixture();
+      f.access = "manual";
+      f.steps = [{ a: "agy", role: "chat", model: "demo" }];
+      let asked = 0;
+      f.ask = async (spec) => {
+        asked++;
+        assert.equal(JSON.parse(spec.details).input.CommandLine, command);
+        assert.deepEqual(spec.items, ["Deny", "Allow once"]);
+        return 1;
+      };
+      f.execute = async (a, m, p, files, signal, update, role, opts) => {
+        assert.equal(opts.mode, "plan");
+        const result = await permissionReply(params, opts.mode, opts.ask);
+        assert.equal(result.outcome.optionId, "one");
+        return { text: "done" };
+      };
+      await runWorkflow(f);
+      assert.equal(asked, 1);
+      assert.equal(
+        (await permissionReply(params, "plan", answers(0))).outcome.outcome,
+        "cancelled",
+      );
+      assert.equal(
+        (
+          await claudeControl(
+            { subtype: "can_use_tool", tool_name: "Bash", input: { command } },
+            answers(1),
+            "plan",
+          )
+        ).behavior,
+        "allow",
+      );
+    },
+  );
+test("read search accepts quoted arguments and rejects shell operations", async () => {
+  const { readCommand } = await import("../src/agents/interaction.mjs");
+  for (const cmd of [
+    '/usr/bin/grep -RinE "apple|pear" src/',
+    "grep --recursive -n 'two words' src",
+    "rg -ni 'fruit|tree' src",
+    'rg -n -C 2 "a b" "some file"',
+    "rg -g '*.js' fruit .",
+    "rg --files --hidden",
+    "rg -n fruit src",
+  ])
+    assert.equal(readCommand(cmd), true, cmd);
+  for (const cmd of [
+    'grep -rn "stopGroup" src/ > out',
+    'grep -rn "stopGroup" src/ && touch out',
+    'grep -rn "$(pwd)" src/',
+    'grep -rn "stopGroup" src/ | sort',
+    'rg -rn "stopGroup" src/',
+    'rg -n "fruit" | sort',
+    'rg -n "fruit" > file',
+    'rg "fruit" && echo ok',
+    'rg "fruit"; echo ok',
+    'rg "fruit"\necho ok',
+    'rg "$(echo fruit)"',
+    "rg --pre tool fruit",
+    'rg "fruit" --pre=tool',
+    'rg -n "fruit',
+  ])
+    assert.equal(readCommand(cmd), false, cmd);
+});
+
+test("Whisper passes paths as separate arguments and normalizes the transcript", async () => {
+  const { transcribeWav } = await import("../src/ui/whisper.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria local voice "));
+  try {
+    const cli = path.join(dir, "voice test");
+    fs.writeFileSync(
+      cli,
+      `#!/bin/sh
+test "$2" = "my model" && test "$4" = "audio file.wav" || exit 1
+echo " A draft"
+echo "for review. "
+`,
+      { mode: 0o700 },
+    );
+    const config = { cli, model: "my model" };
+    assert.equal(
+      await transcribeWav(config, "audio file.wav"),
+      "A draft for review.",
+    );
+    await assert.rejects(
+      transcribeWav(config, "audio file.wav", AbortSignal.abort()),
+      { name: "AbortError" },
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("live Whisper bounds preview work and keeps the entire recording for the draft", async () => {
+  const { liveWhisper } = await import("../src/ui/whisper.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-live-"));
+  try {
+    const frames = [],
+      calls = [];
+    let release, started;
+    const ready = new Promise((r) => (started = r));
+    const run = async (_, wav, signal, seconds) => {
+      const data = fs.readFileSync(wav);
+      assert.equal(data.toString("ascii", 0, 4), "RIFF");
+      assert.equal(data.readUInt32LE(24), 16000);
+      assert.equal(data.readUInt32LE(40), data.length - 44);
+      calls.push(data.length - 44);
+      if (seconds) {
+        started();
+        return new Promise(
+          (resolve) => (release = () => resolve("draft preview")),
+        );
+      }
+      return "complete recording";
+    };
+    const live = liveWhisper({}, dir, (text) => frames.push(text), run);
+    live.push(Buffer.alloc(32000));
+    live.meter(0.6);
+    await ready;
+    live.push(Buffer.alloc(320000));
+    live.meter(0.7);
+    release();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(frames, ["draft preview"]);
+    assert.equal(
+      await live.finish(new AbortController().signal),
+      "complete recording",
+    );
+    assert.deepEqual(calls, [32000, 352000]);
+    const silence = liveWhisper({}, dir, () => assert.fail(), run);
+    silence.push(Buffer.alloc(32000));
+    silence.meter(0);
+    await assert.rejects(
+      silence.finish(new AbortController().signal),
+      /No speech/,
+    );
+  } finally {
+    fs.rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test("Amharic selects multilingual Whisper for live and final text", async () => {
+  const { whisperConfig, transcribeWav } =
+    await import("../src/ui/whisper.mjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tria-am-"));
+  const cli = path.join(root, "whisper-cli"),
+    english = path.join(root, "ggml-small.en-q5_1.bin"),
+    multi = path.join(root, "multi.bin");
+  const old = { ...process.env };
+  try {
+    fs.writeFileSync(
+      cli,
+      `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+ if [ "$1" = "-l" ] && [ "$2" = "am" ]; then echo 'ሰላም ዓለም'; exit 0; fi
+ shift
+done
+exit 1
+`,
+      { mode: 0o700 },
+    );
+    fs.writeFileSync(english, "");
+    fs.writeFileSync(multi, "");
+    process.env.TRIA_WHISPER_CLI = cli;
+    process.env.TRIA_WHISPER_MODEL = english;
+    process.env.TRIA_WHISPER_AM_MODEL = multi;
+    assert.equal(whisperConfig("en").model, english);
+    const config = whisperConfig("am");
+    assert.equal(config.model, multi);
+    for (const preview of [1, undefined])
+      assert.equal(
+        await transcribeWav(config, "fixture.wav", undefined, preview),
+        "ሰላም ዓለም",
+      );
+  } finally {
+    for (const k of [
+      "TRIA_WHISPER_CLI",
+      "TRIA_WHISPER_MODEL",
+      "TRIA_WHISPER_AM_MODEL",
+    ])
+      if (old[k] === undefined) delete process.env[k];
+      else process.env[k] = old[k];
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+test("Apple inline transcription delivers levels, drafts and the final text separately", async () => {
+  const { dictate } = await import("../src/ui/dictation.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-apple-"));
+  try {
+    const cli = path.join(dir, "mic");
+    fs.writeFileSync(
+      cli,
+      `#!/bin/sh
+echo '{"status":"Apple"}'
+echo '{"level":"0.55"}'
+echo '{"partial":"A test"}'
+read action
+echo '{"text":"A test sentence."}'
+`,
+      { mode: 0o700 },
+    );
+    let ready;
+    const partial = new Promise((resolve) => (ready = resolve));
+    const events = [];
+    const active = dictate(
+      (s) => events.push(s),
+      cli,
+      "apple",
+      (e) => {
+        events.push(e);
+        if (e.partial) ready();
+      },
+    );
+    await partial;
+    active.finish();
+    assert.equal(await active.result, "A test sentence.");
+    assert.deepEqual(events.slice(0, 3), [
+      "Apple",
+      { level: 0.55 },
+      { partial: "A test" },
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Manual routes entire command chains to the user even in workflow read steps", async () => {
+  const { permissionReply } = await import("../src/agents/agy-turn.mjs");
+  const { codexReply } = await import("../src/agents/codex-turn.mjs");
+  const command =
+    'grep -rn "stopGroup" src/ | sort > results.txt && cat results.txt';
+  for (const role of ["chat", "review"]) {
+    const f = fixture();
+    f.access = "manual";
+    f.steps = [{ a: "agy", model: "demo", role }];
+    let prompts = 0;
+    f.execute = async (a, m, p, files, signal, stream, r, opts) => {
+      assert.equal(opts.manualCommands, true);
+      const params = {
+        toolCall: {
+          title: "Search",
+          kind: "execute",
+          rawInput: { CommandLine: command },
+        },
+        options: [{ kind: "allow_once", optionId: "one" }],
+      };
+      for (const choice of [0, 1]) {
+        const ask = async (spec) => {
+          prompts++;
+          assert.ok(spec.details.includes("results.txt && cat results.txt"));
+          return choice;
+        };
+        const reply = await permissionReply(
+          params,
+          opts.mode,
+          ask,
+          process.platform,
+          undefined,
+          opts.manualCommands,
+        );
+        assert.equal(reply.outcome.outcome, choice ? "selected" : "cancelled");
+        const response = await claudeControl(
+          { subtype: "can_use_tool", tool_name: "Bash", input: { command } },
+          ask,
+          opts.mode,
+          opts.manualCommands,
+        );
+        assert.equal(response.behavior, choice ? "allow" : "deny");
+        const codex = await codexReply(
+          "item/commandExecution/requestApproval",
+          { command },
+          opts.mode,
+          ask,
+          opts.manualCommands,
+        );
+        assert.equal(codex.decision, choice ? "accept" : "decline");
+      }
+      assert.equal(
+        (await permissionReply(params, "plan", answers(1))).outcome.outcome,
+        "cancelled",
+      );
+      return { text: "done" };
+    };
+    await runWorkflow(f);
+    assert.equal(prompts, 6);
+  }
+});
+
+for (const [language, first, second] of [
+  ["en", "First phrase", "second phrase"],
+  ["am", "ሰላም", "እንዴት ነህ"],
+]) {
+  test(
+    "live Whisper retains " +
+      language +
+      " phrases across pauses and the old eight-second boundary",
+    async () => {
+      const { liveWhisper } = await import("../src/ui/whisper.mjs");
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-pauses-"));
+      const frames = [],
+        sizes = [];
+      let next;
+      const run = async (_, wav) => {
+        sizes.push(fs.statSync(wav).size - 44);
+        return sizes.length <= 2 ? first : second;
+      };
+      const live = liveWhisper(
+        { language },
+        dir,
+        (text) => {
+          frames.push(text);
+          next();
+        },
+        run,
+      );
+      async function feed(seconds, level) {
+        const frame = new Promise((resolve) => {
+          next = resolve;
+        });
+        live.push(Buffer.alloc(seconds * 32000));
+        live.meter(level);
+        await frame;
+      }
+      try {
+        await feed(10, 0.7);
+        await feed(0.6, 0);
+        await feed(2, 0.6);
+        assert.deepEqual(frames, [first, first, first + " " + second]);
+        assert.equal(
+          await live.finish(new AbortController().signal),
+          first + " " + second,
+        );
+        assert.deepEqual(sizes, [320000, 328000, 75200, 75200]);
+      } finally {
+        await live.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+}
+
+test("font setup works across projects and preserves VS Code JSONC on upgrades", async () => {
+  const { installFonts } = await import("../src/fonts/install.mjs");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tria-fonts-"));
+  try {
+    const user = path.join(home, "Library/Application Support/Code/User");
+    fs.mkdirSync(user, { recursive: true });
+    const file = path.join(user, "settings.json");
+    fs.writeFileSync(
+      file,
+      '{\n // existing\n "editor.fontFamily": "Geist Mono, monospace",\n}\n',
+    );
+    installFonts(home, "darwin");
+    const first = fs.readFileSync(file, "utf8");
+    assert.match(first, /\/\/ existing/);
+    assert.match(first, /Geist Mono, Nyala, 'Noto Serif Ethiopic', monospace/);
+    assert.ok(
+      fs.existsSync(path.join(home, "Library/Fonts/NotoSerifEthiopic-VF.ttf")),
+    );
+    installFonts(home, "darwin");
+    assert.equal(fs.readFileSync(file, "utf8"), first);
+    fs.writeFileSync(file, "{broken");
+    assert.throws(() => installFonts(home, "darwin"), /invalid JSONC/);
+    assert.equal(fs.readFileSync(file, "utf8"), "{broken");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });

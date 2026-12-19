@@ -39,6 +39,9 @@ mv -f "$stage/launcher" "$bin/tria"
 trap - EXIT INT TERM HUP
 rm -rf "$stage"
 echo 'Installed. Run ~/.local/bin/tria in your project.'
+if [ "${TRIA_FONTS:-1}" = 1 ]; then
+  node "$dest/src/fonts/install.mjs" || echo 'Ethiopic font setup incomplete. Tria is installed.' >&2
+fi
 if [ "$(uname -s)" = Darwin ] && [ "${TRIA_RTK:-0}" = 1 ]; then
  sh "$dest/setup-rtk.sh" || echo 'RTK setup incomplete. Retry with tria --rtk.'
 fi

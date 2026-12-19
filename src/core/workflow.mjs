@@ -22,9 +22,7 @@ export function nativeKey(a, model, role, access, route = "", effort = "") {
     role,
     ...(route ? [route] : []),
     ...(effort ? ["effort=" + effort] : []),
-    ...(access === "manual" && ["chat", "code"].includes(role)
-      ? ["manual"]
-      : []),
+    effective(a, role, access),
   ]);
 }
 
@@ -157,6 +155,8 @@ export async function runWorkflow({
           role,
           {
             mode: manual ? "plan" : permission,
+            // Preserve native edit restrictions while routing shell requests to the user.
+            manualCommands: access === "manual" && role !== "improve",
             effort,
             id: prior?.id,
             ask,
