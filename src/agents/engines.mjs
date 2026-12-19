@@ -346,7 +346,7 @@ export function run(
     );
     const finishChanges =
       options?.onStep && options.mode !== "plan"
-        ? watchChanges((step) => recordStep(step))
+        ? watchChanges((step) => recordStep(step), { cwd: options?.cwd })
         : undefined;
     const p = spawn(bin, argv, {
       cwd: options?.cwd || process.cwd(),

@@ -54,6 +54,7 @@ export function installProvider(a, run = spawnSync) {
       "--include=optional",
       "--no-audit",
       "--no-fund",
+      "--ignore-scripts",
       "--registry=https://registry.npmjs.org/",
       pkg + "@latest",
     ],

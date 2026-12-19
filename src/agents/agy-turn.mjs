@@ -102,7 +102,8 @@ export async function agyTurn({
 }) {
   signal.throwIfAborted();
   const args = ["acp", "--stdio"];
-  if (mode === "full") args.push("--dangerously-skip-permissions");
+  if (mode === "plan") args.push("--mode", "plan");
+  else if (mode === "full") args.push("--dangerously-skip-permissions");
   const [bin, argv] = launch("agy", args, mode);
   const child = spawn(bin, argv, {
     cwd: cwd || process.cwd(),

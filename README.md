@@ -107,7 +107,7 @@ Use `TRIA_LOGO=0 tria` if your font displays boxes.
 ## Troubleshooting
 
 - **No agents detected** — run `command -v codex claude gemini agy` in the same shell. Tria finds executables on `PATH`, not aliases.
-- **Read-only workflow steps** use Plan permissions (`read`, `search`, `fetch`, plus safe inspection commands like `ls`, `cat`, `head`, `tail`, `wc`, `rg`, `grep`, `find` without `-exec`/`-delete`, and read-only `git status`/`diff`/`log`/`show`). Shell chains/redirects or write commands are blocked unless you run an editing (`code`) step or `Manual` mode.
+- **Read-only workflow steps** use Plan permissions (`read`, `search`, `fetch`, plus safe inspection commands like `ls`, `cat`, `head`, `tail`, `wc`, `tree`, `du`, `df`, `which`, `ctags -x`, `rg`, `grep`, `find` without `-exec`/`-delete`, read-only `git status`/`diff`/`log`/`show`, and pipes between them like `rg ... | head`). Shell chains (`&&`, `||`, `;`), redirects (`>`), or write commands are blocked unless you run an editing (`code`) step or `Manual` mode.
 - **RTK setup incomplete** — the CLI runs fine without it. Check `rtk --version` and retry with `tria --rtk`.
 - **Stale provider thread** — use `/detach` to retain local history and start new native sessions.
 - **Uninstall** — remove `~/.local/bin/tria` and `~/.local/share/tria-terminal`. This leaves chat history and separate RTK settings intact.

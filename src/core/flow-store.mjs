@@ -97,7 +97,7 @@ export function exportWorkflow(flows, name) {
   );
 }
 
-export function parseWorkflowImport(raw) {
+export function parseWorkflowImport(raw, allowedAgents) {
   const data = JSON.parse(raw);
   const name = String(data?.name || "").replace(/^\//, "").trim();
   const steps = data?.steps;
@@ -108,6 +108,8 @@ export function parseWorkflowImport(raw) {
   for (const [i, step] of steps.entries()) {
     if (!step || typeof step !== "object" || !step.a || typeof step.instruction !== "string")
       throw Error("Invalid step #" + (i + 1) + " in import file.");
+    if (allowedAgents && !allowedAgents.includes(String(step.a)))
+      throw Error("Unknown agent in step #" + (i + 1) + ": " + step.a);
   }
   return {
     name,

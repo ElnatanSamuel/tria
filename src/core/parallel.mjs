@@ -39,6 +39,9 @@ export async function runParallel({
     const settled = await Promise.allSettled(
       worktrees.map(async ({ a, dir }) => {
         try {
+          const agentAsk = ask
+            ? (spec) => ask({ ...spec, abortOnCancel: false })
+            : ask;
           const res = await execute(
             a,
             models[a] || "",
@@ -47,7 +50,7 @@ export async function runParallel({
             signal,
             () => {},
             "code",
-            { mode: "edits", cwd: dir, ask },
+            { mode: "edits", cwd: dir, ask: agentAsk },
           );
           const diff = await gitIn(dir, "diff", "HEAD");
           const files = await gitIn(dir, "diff", "--name-only", "HEAD");

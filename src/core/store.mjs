@@ -2,7 +2,7 @@ import { workflowStore } from "./flow-store.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 export function openProject() {
   const home = path.join(os.homedir(), ".tria-cli");
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -11,11 +11,15 @@ export function openProject() {
     createHash("sha256").update(process.cwd()).digest("hex") + ".json",
   );
   let db = { sessions: [], choices: {}, recent: {} };
+  let lastHash = null;
+  const hash = (text) => createHash("sha256").update(text).digest("hex");
   if (fs.existsSync(file)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      const raw = fs.readFileSync(file, "utf8");
+      const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
         throw Error("State root must be a JSON object.");
+      lastHash = hash(raw);
       db = { sessions: [], choices: {}, recent: {}, ...parsed };
     } catch (e) {
       throw Error("Corrupt project state (" + file + "): " + e.message);
@@ -28,9 +32,21 @@ export function openProject() {
   });
   const save = () => {
     library.save();
-    const temp = file + "." + process.pid;
-    fs.writeFileSync(temp, JSON.stringify(db), { mode: 0o600 });
-    fs.renameSync(temp, file);
+    if (fs.existsSync(file)) {
+      const currentHash = hash(fs.readFileSync(file, "utf8"));
+      if (lastHash !== null && currentHash !== lastHash)
+        throw Error("Project state changed in another window. Restart Tria before saving.");
+    }
+    const next = JSON.stringify(db);
+    const temp = file + "." + randomUUID();
+    fs.writeFileSync(temp, next, { flag: "wx", mode: 0o600 });
+    try {
+      fs.renameSync(temp, file);
+      lastHash = hash(next);
+    } catch (e) {
+      fs.rmSync(temp, { force: true });
+      throw e;
+    }
   };
   return { db, save, refreshFlows: library.refresh };
 }

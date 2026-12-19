@@ -11,6 +11,17 @@ export function permissionKey(tool, details) {
         "";
   if (typeof cmd === "string" && cmd.trim())
     return "cmd:" + cmd.trim();
+  const changes = details && typeof details === "object" ? details.changes : null;
+  if (changes) {
+    const paths = (Array.isArray(changes)
+      ? changes.map((c) => (typeof c === "string" ? c : c?.path || c?.file || ""))
+      : Object.keys(changes)
+    )
+      .map((x) => String(x || "").trim())
+      .filter(Boolean)
+      .sort();
+    if (paths.length) return "files:" + paths.join(",");
+  }
   const title =
     typeof details === "object" && details?.title ? details.title : "";
   return "tool:" + String(tool || title || "unknown").trim();

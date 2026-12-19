@@ -458,9 +458,29 @@ test("parallel runs agents in isolated git worktrees and cleans up", async () =>
 });
 test("readCommand allows safe inspection commands and rejects chains or unsafe find flags", async () => {
   const { readCommand } = await import("../src/agents/interaction.mjs");
-  for (const ok of ["ls", "ls -la src/", "cat package.json", "git status", "git diff HEAD", "find src -maxdepth 2"])
+  for (const ok of [
+    "ls",
+    "ls -la src/",
+    "cat package.json",
+    "git status",
+    "git diff HEAD",
+    "find src -maxdepth 2",
+    "rg -n foo src/ | head -n 20",
+    "git log --oneline | head -n 10",
+    "tree -L 3",
+    "which node",
+    "ctags -x --sort=no src/",
+  ])
     assert.equal(readCommand(ok), true, ok);
-  for (const bad of ["ls && rm -rf /", "find . -delete", "find . -exec sh {} ;", "git commit -m x", "cat a > b"])
+  for (const bad of [
+    "ls && rm -rf /",
+    "find . -delete",
+    "find . -exec sh {} ;",
+    "git commit -m x",
+    "cat a > b",
+    "ls || rm -rf /",
+    "rg foo | sh",
+  ])
     assert.equal(readCommand(bad), false, bad);
 });
 test("formatLimits decodes tabs and renders usage bars", async () => {

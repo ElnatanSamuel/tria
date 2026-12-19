@@ -1390,14 +1390,16 @@ function App() {
       if (cmd === "/workflow" && arg.startsWith("export ")) {
         const name = arg.slice(7).trim();
         const json = exportWorkflow(db.flows, name);
-        const outFile = path.resolve(name.replace(/^\//, "") + ".tria-workflow.json");
-        fs.writeFileSync(outFile, json + "\n", { mode: 0o600 });
-        return add("Exported /" + name.replace(/^\//, ""), outFile + "\n\n" + json);
+        const cleanName = name.replace(/^\//, "");
+        const relFile = cleanName + ".tria-workflow.json";
+        const outFile = inspect(relFile).absolute;
+        fs.writeFileSync(outFile, json + "\n", { flag: "wx", mode: 0o600 });
+        return add("Exported /" + cleanName, outFile + "\n\n" + json);
       }
       if (cmd === "/workflow" && arg.startsWith("import ")) {
         const target = arg.slice(7).trim();
         const raw = readDoc(target, 128000);
-        const parsed = parseWorkflowImport(raw);
+        const parsed = parseWorkflowImport(raw, agents);
         if (!validName(parsed.name, skills()))
           throw Error("Workflow name conflicts with a built-in command or skill: " + parsed.name);
         const preview = parsed.steps
@@ -2319,7 +2321,7 @@ else if (process.argv[2] === "workflow" && process.argv[3] === "export") {
 } else if (process.argv[2] === "workflow" && process.argv[3] === "import") {
   const file = process.argv[4];
   if (!file) throw Error("Use: tria workflow import ./file.json");
-  const parsed = parseWorkflowImport(fs.readFileSync(file, "utf8"));
+  const parsed = parseWorkflowImport(readDoc(file, 128000), agents);
   if (!validName(parsed.name, skills()))
     throw Error("Workflow name conflicts with a built-in command or skill: " + parsed.name);
   console.log(

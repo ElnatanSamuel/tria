@@ -187,6 +187,32 @@ const simpleReadBins = new Set([
   "stat",
   "file",
   "pwd",
+  "tree",
+  "du",
+  "df",
+  "which",
+  "whereis",
+  "uname",
+  "basename",
+  "dirname",
+  "realpath",
+  "readlink",
+  "sort",
+  "uniq",
+  "cut",
+  "tr",
+  "nl",
+  "diff",
+  "cmp",
+  "strings",
+  "shasum",
+  "md5",
+  "fd",
+  "ag",
+  "sg",
+  "bat",
+  "ps",
+  "echo",
 ]);
 const gitReadSubs = new Set([
   "status",
@@ -196,6 +222,12 @@ const gitReadSubs = new Set([
   "branch",
   "rev-parse",
   "ls-files",
+  "ls-tree",
+  "describe",
+  "tag",
+  "blame",
+  "shortlog",
+  "grep",
 ]);
 const findUnsafe = new Set([
   "-exec",
@@ -211,7 +243,7 @@ const findUnsafe = new Set([
 
 function splitLiteralArgs(rest) {
   const literal =
-    / +(?:'([^']*)'|"((?:[^"\\$`]|\\[^$`])*)"|([\w./:@,+-]+))(?= |$)/y;
+    / +(?:'([^']*)'|"((?:[^"\\$`]|\\[^$`])*)"|([\w./:@,+*^?~=-]+))(?= |$)/y;
   const args = [];
   let at = 0;
   while (at < rest.length) {
@@ -224,7 +256,47 @@ function splitLiteralArgs(rest) {
   return args;
 }
 
-export function readCommand(command) {
+function splitUnquotedPipes(cmd) {
+  const parts = [];
+  let cur = "",
+    quote = null,
+    esc = false;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (esc) {
+      cur += ch;
+      esc = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      cur += ch;
+      esc = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      cur += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === "|") {
+      if (cmd[i + 1] === "|") return null; // reject ||
+      parts.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (quote) return null;
+  parts.push(cur.trim());
+  return parts.every(Boolean) ? parts : null;
+}
+
+function singleReadCommand(command) {
   if (command === "pwd" || command === "ls") return true;
   if (
     typeof command !== "string" ||
@@ -237,6 +309,30 @@ export function readCommand(command) {
   const base = head[1].split("/").pop();
   const rest = head[2] ? " " + head[2] : "";
   if (simpleReadBins.has(base)) return splitLiteralArgs(rest) !== null;
+  if (base === "command") {
+    const args = splitLiteralArgs(rest);
+    return Boolean(args && args.length >= 2 && ["-v", "-V"].includes(args[0]));
+  }
+  if (base === "node") {
+    const args = splitLiteralArgs(rest);
+    return Boolean(
+      args &&
+        (args.every((a) => ["-v", "--version"].includes(a)) ||
+          (args.length === 2 && args[0] === "--check")),
+    );
+  }
+  if (base === "npm") {
+    const args = splitLiteralArgs(rest);
+    return Boolean(
+      args &&
+        args.length &&
+        ["-v", "--version", "ls", "list", "view", "info"].includes(args[0]),
+    );
+  }
+  if (base === "ctags") {
+    const args = splitLiteralArgs(rest);
+    return Boolean(args && args.includes("-x") && !args.includes("-o"));
+  }
   if (base === "git") {
     const args = splitLiteralArgs(rest);
     return Boolean(args && args.length && gitReadSubs.has(args[0]));
@@ -300,6 +396,18 @@ export function readCommand(command) {
       return false;
   }
   return search && !needsValue;
+}
+
+export function readCommand(command) {
+  if (
+    typeof command !== "string" ||
+    /[\x00-\x1f\x7f]/.test(command) ||
+    command.length > 12000
+  )
+    return false;
+  const segments = splitUnquotedPipes(command);
+  if (!segments) return false;
+  return segments.every(singleReadCommand);
 }
 export async function claudeControl(
   req,
@@ -395,6 +503,7 @@ export async function mcpForm(p, ask) {
       const text = await ask({ title, free: true });
       if (v.type === "string") content[name] = text;
       else {
+        if (!String(text ?? "").trim()) return decline;
         const n = Number(text);
         if (
           !Number.isFinite(n) ||

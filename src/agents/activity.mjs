@@ -32,9 +32,10 @@ export function preview(diff) {
 
 // Some agy versions emit only a tool name. Compare local text before and
 // after writes, including untracked files and projects without Git.
-export function watchChanges(report, { snapshot = false } = {}) {
+export function watchChanges(report, { snapshot = false, cwd } = {}) {
   const { blocked } = policy();
-  const realCwd = fs.realpathSync(".");
+  const realCwd = fs.realpathSync(cwd || ".");
+  const abs = (p) => path.resolve(realCwd, p);
   const files = new Map(),
     stamps = new Map();
   let budget = 8 * 1024 * 1024,
@@ -43,16 +44,16 @@ export function watchChanges(report, { snapshot = false } = {}) {
     try {
       if (
         blocked(file) ||
-        fs.realpathSync(file) !== path.join(realCwd, file)
+        fs.realpathSync(abs(file)) !== path.join(realCwd, file)
       )
         return;
-      const stat = fs.lstatSync(file);
+      const stat = fs.lstatSync(abs(file));
       if (!stat.isFile() || stat.size > 128 * 1024) return;
       stamps.set(
         file,
         `${stat.ctimeMs}:${stat.mtimeMs}:${stat.size}:${stat.ino}`,
       );
-      const data = fs.readFileSync(file);
+      const data = fs.readFileSync(abs(file));
       if (
         !data.includes(0) &&
         (!snapshot || Buffer.from(data.toString()).equals(data))
@@ -65,7 +66,7 @@ export function watchChanges(report, { snapshot = false } = {}) {
     modes = new Map();
   function stamp(file) {
     try {
-      const s = fs.lstatSync(file);
+      const s = fs.lstatSync(abs(file));
       return `${s.ctimeMs}:${s.mtimeMs}:${s.size}:${s.ino}`;
     } catch {
       return undefined;
@@ -74,7 +75,7 @@ export function watchChanges(report, { snapshot = false } = {}) {
   function scan(dir, fresh = false) {
     let entries;
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
+      entries = fs.readdirSync(abs(dir), { withFileTypes: true });
     } catch {
       return;
     }
@@ -92,7 +93,7 @@ export function watchChanges(report, { snapshot = false } = {}) {
       if (!entry.isFile()) continue;
       const data = read(file);
       if (data && data.length <= budget) {
-        modes.set(file, fs.statSync(file, { throwIfNoEntry: false })?.mode);
+        modes.set(file, fs.statSync(abs(file), { throwIfNoEntry: false })?.mode);
         budget -= data.length;
         files.set(file, fresh ? Buffer.alloc(0) : data);
         if (fresh) {
@@ -111,14 +112,14 @@ export function watchChanges(report, { snapshot = false } = {}) {
       if (remaining <= 0) break;
       if (stamp(dir) !== info.time) {
         try {
-          if (fs.realpathSync(dir) === path.resolve(realCwd, dir)) scan(dir, true);
+          if (fs.realpathSync(abs(dir)) === abs(dir)) scan(dir, true);
         } catch {}
       }
     }
     for (const [file, before] of files) {
       const time = stamp(file);
       if (time === undefined) {
-        if (!fs.existsSync(file)) {
+        if (!fs.existsSync(abs(file))) {
           files.delete(file);
           budget += before.length;
           report({
@@ -159,7 +160,7 @@ export function watchChanges(report, { snapshot = false } = {}) {
         const child = execFile(
           "diff",
           ["-U0", "-", "./" + file],
-          { encoding: "utf8", timeout: 500 },
+          { cwd: realCwd, encoding: "utf8", timeout: 500 },
           (err, stdout) => {
             if (!stopped && err?.code === 1)
               report({
@@ -173,6 +174,7 @@ export function watchChanges(report, { snapshot = false } = {}) {
         child.stdin?.end(before);
       } else {
         const result = spawnSync("diff", ["-U0", "-", "./" + file], {
+          cwd: realCwd,
           input: before,
           encoding: "utf8",
           timeout: 500,

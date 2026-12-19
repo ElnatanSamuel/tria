@@ -148,7 +148,11 @@ export function redact(text) {
       "$1[hidden]",
     )
     .replace(
-      /\b(?:sk-(?:ant-|proj-)?|gh[pousr]_|github_pat_|AIza)[A-Za-z0-9_-]{10,}/g,
+      /(authorization\s*:\s*basic\s+)[A-Za-z0-9+/=]+/gi,
+      "$1[hidden]",
+    )
+    .replace(
+      /\b(?:sk-(?:ant-|proj-)?|gh[pousr]_|github_pat_|AIza|AKIA[0-9A-Z]{4}|xox[bp]-|npm_)[A-Za-z0-9_-]{10,}/g,
       "[hidden]",
     );
 }
