@@ -870,10 +870,7 @@ test("Antigravity offers only a single approval and preserves restricted mode", 
       await permissionReply(
         { ...params, toolCall: { kind: "edit", title: "edit" } },
         "plan",
-        async (spec) => {
-          assert.match(spec.title, /plan mode/);
-          return 0;
-        },
+        never,
       )
     ).outcome.outcome,
     "cancelled",
@@ -1157,6 +1154,8 @@ test("Antigravity read steps can approve the workflow file listing once", async 
     async (spec) => {
       assert.match(spec.title, /plan mode/);
       assert.equal(JSON.parse(spec.details).input.CommandLine, command);
+      assert.match(approvalView(spec).details, /7 exclusions/);
+      assert.equal(approvalView(spec, true).details, "$ " + command);
       return 1;
     },
   );

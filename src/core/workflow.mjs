@@ -115,6 +115,7 @@ export async function runWorkflow({
           " / " +
           (model || "default") +
           (effort ? " · " + effort : ""),
+        permission,
       );
       stream("");
       const prompt = promptFor({
