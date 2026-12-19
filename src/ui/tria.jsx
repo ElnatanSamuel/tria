@@ -180,6 +180,7 @@ function App() {
   const [sentHistory, remember] = useState(() => historyOf(session));
   const [promptQueue, setPromptQueue] = useState([]);
   const promptQueueRef = React.useRef([]);
+  const advanceQueueRef = React.useRef(false);
   const submitRef = React.useRef();
   submitRef.current = submit;
   const [showFiles, toggleFiles] = useState(Boolean(db.showFiles));
@@ -655,23 +656,127 @@ function App() {
     const access = queuedAccess(selectedAccess, queued);
     const input = raw.trim();
     if (menu || dialog) return;
-    if (busy) {
-      if (!input) return;
+    if (!input || input === "/") {
+      set("");
+      return actions();
+    }
+    const cmd = input.split(/\s/)[0],
+      arg = input.slice(cmd.length).trim();
+    const NON_TASK_CMDS = new Set([
+      "/tools",
+      "/settings",
+      "/themes",
+      "/theme",
+      "/copy",
+      "/mouse",
+      "/files",
+      "/usage",
+      "/help",
+      "/exit",
+      "/tasks",
+      "/queue",
+      "/clear",
+      "/context",
+      "/ignore",
+      "/diff",
+      "/changes",
+      "/sessions",
+      "/editor",
+      "/open",
+      "/search",
+      "/rename",
+      "/export",
+      "/workflow",
+      "/workflows",
+      "/agent",
+      "/models",
+      "/model",
+      "/effort",
+      "/mode",
+      "/rules",
+      "/md",
+      "/rtk",
+      "/checkpoint",
+      "/snapshot",
+    ]);
+    const isNonTask =
+      NON_TASK_CMDS.has(cmd) &&
+      !(cmd === "/workflow" && arg && arg !== "new") &&
+      !(cmd === "/clear" && arg !== "files");
+    if (busy && !isNonTask) {
       promptQueueRef.current = [...promptQueueRef.current, input];
       setPromptQueue(promptQueueRef.current);
       if (!keep) set("");
       return;
     }
-    if (!input || input === "/") {
-      set("");
-      return actions();
-    }
     if (!keep) set("");
-    const cmd = input.split(/\s/)[0],
-      arg = input.slice(cmd.length).trim();
     let finishChanges;
     let stageEvents = [];
+    let startedTask = false;
     try {
+      if (cmd === "/tasks") {
+        const elapsed = startedAt
+          ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) + "s"
+          : "";
+        const items = [];
+        if (busy) {
+          items.push("Stop running task (" + safe(busy) + (elapsed ? " · " + elapsed : "") + ")");
+          if (promptQueueRef.current.length > 0)
+            items.push("Stop current & start next queued");
+        }
+        items.push("Manage queue (" + promptQueueRef.current.length + ")");
+        if (promptQueueRef.current.length > 0) items.push("Clear all queued");
+        if (!busy && !promptQueueRef.current.length)
+          return add("Tasks", "No running task or queued prompts.");
+        return pick("Tasks", items, (label) => {
+          if (label.startsWith("Stop current & start next")) {
+            advanceQueueRef.current = true;
+            controller?.abort();
+          } else if (label.startsWith("Stop running")) {
+            advanceQueueRef.current = false;
+            controller?.abort();
+          } else if (label.startsWith("Manage queue")) {
+            void submit("/queue", true);
+          } else if (label.startsWith("Clear all queued")) {
+            promptQueueRef.current = [];
+            setPromptQueue([]);
+            add("Queue", "Cleared all queued prompts.");
+          }
+        });
+      }
+      if (cmd === "/queue") {
+        const q = promptQueueRef.current;
+        if (!q.length) return add("Queue", "No queued prompts.");
+        const rows = q.map(
+          (item, i) => `${i + 1}. ${safe(item.slice(0, 60))}`,
+        );
+        rows.push("Clear all queued");
+        return pick("Queued prompts", rows, (_, i) => {
+          if (i === q.length) {
+            promptQueueRef.current = [];
+            setPromptQueue([]);
+            return add("Queue", "Cleared all queued prompts.");
+          }
+          const picked = q[i];
+          const choices = ["Remove from queue"];
+          if (busy) choices.push("Stop current & run this now");
+          else choices.push("Run now");
+          pick(safe(picked.slice(0, 56)), choices, (_, c) => {
+            const nextList = promptQueueRef.current.filter((_, idx) => idx !== i);
+            promptQueueRef.current = nextList;
+            setPromptQueue(nextList);
+            if (c === 0) return add("Queue", "Removed: " + safe(picked.slice(0, 60)));
+            if (busy) {
+              promptQueueRef.current = [picked, ...nextList];
+              setPromptQueue(promptQueueRef.current);
+              advanceQueueRef.current = true;
+              controller?.abort();
+            } else {
+              void submit(picked, false, true);
+            }
+          });
+        });
+      }
       if (cmd === "/copy") {
         if (arg) return copy(arg);
         return pick(
@@ -1332,6 +1437,7 @@ function App() {
       const shared = fs.existsSync("TRIA.md") ? readDoc("TRIA.md", 24000) : "";
       controller = new AbortController();
       controller.permission = planning ? "plan" : access;
+      startedTask = true;
       if (access === "full") changeMode("manual");
       if (approving) {
         const missing = session.pendingPlan.files?.filter(
@@ -1533,14 +1639,17 @@ function App() {
           add("Change tracking", advice(e));
         }
       }
+      if (!startedTask) return;
       const wasAborted = controller?.signal.aborted;
+      const advance = advanceQueueRef.current;
+      advanceQueueRef.current = false;
       work("");
       stream("");
       setLiveSteps([]);
       setStartedAt(0);
       controller = null;
       void refreshTouched();
-      if (wasAborted) {
+      if (wasAborted && !advance) {
         promptQueueRef.current = [];
         setPromptQueue([]);
       } else if (promptQueueRef.current.length > 0) {
@@ -1724,7 +1833,8 @@ function App() {
               {promptQueue.length > 0 && (
                 <Text color="yellow" wrap="truncate">
                   ◷ Queued ({promptQueue.length}):{" "}
-                  {safe(promptQueue[0].slice(0, 60))}
+                  {safe(promptQueue[0].slice(0, 50))}
+                  <Text dimColor>  (/tasks · /queue)</Text>
                 </Text>
               )}
               <Box>

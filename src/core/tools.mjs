@@ -17,6 +17,8 @@ export const commands = {
   effort: "Set reasoning effort for the selected model",
   workflow: "Build, manage or run workflows",
   usage: "Check tokens and limits",
+  tasks: "View running task and queue",
+  queue: "Manage or remove queued prompts",
   copy: "Copy last question, answer or entire chat",
   mouse: "Toggle drag selection and wheel scrolling",
   doctor: "Check providers, sign-in and MCP",
