@@ -539,7 +539,7 @@ function App() {
         app.exit();
         return;
       }
-      if (k.ctrl && s === "b") return toggleMouse(!db.mouseScroll);
+      if (k.ctrl && s === "b") return toggleMouse(db.mouseScroll === false);
       const wheel = s.match(/^\x1b?\[<(64|65);\d+;\d+M$/);
       if (wheel) {
         scrollChat(wheel[1] === "64" ? 3 : -3);
@@ -1787,7 +1787,7 @@ function App() {
               color={mint}
               width={size.cols - 6}
               rows={dialogRows}
-              wheelMode={!!db.mouseScroll}
+              wheelMode={db.mouseScroll !== false}
               onPasteCommand={pasteText}
               pageChat={(up) =>
                 scrollChat((up ? 1 : -1) * Math.max(1, viewRows - 1))
@@ -1882,7 +1882,7 @@ function App() {
                     busy
                       ? "Type to queue next message…"
                       : "Ask anything…  / commands · Ctrl+A attach · Ctrl+B " +
-                        (db.mouseScroll ? "select" : "wheel")
+                        (db.mouseScroll !== false ? "select" : "wheel")
                   }
                 />
               </Box>
@@ -1969,7 +1969,7 @@ else if (process.argv[2] === "--usage") {
 else {
   const enterShell = () =>
     process.stdout.write(
-      "\x1b[?1049h" + mouseMode(db.mouseScroll === true) + "\x1b[2J\x1b[H",
+      "\x1b[?1049h" + mouseMode(db.mouseScroll !== false) + "\x1b[2J\x1b[H",
     );
   const leaveShell = () =>
     process.stdout.write("\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l");

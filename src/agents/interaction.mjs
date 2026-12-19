@@ -99,8 +99,9 @@ export async function questions(items, ask) {
   return answers;
 }
 export async function permission(ask, tool, details) {
-  const body = JSON.stringify(details, null, 2);
-  if (body.length > 12000) return false;
+  const raw = JSON.stringify(details, null, 2);
+  const body =
+    raw.length > 12000 ? raw.slice(0, 12000) + "\n… (truncated)" : raw;
   return (
     (await ask({
       title: "Approve " + tool + " once?",
@@ -125,9 +126,20 @@ export async function claudeControl(req, ask, mode) {
       },
     };
   }
-  if (mode !== "plan" && (await permission(ask, req.tool_name, input)))
+  if (mode === "plan")
+    return {
+      behavior: "deny",
+      message:
+        "Blocked in plan mode (read-only): " +
+        req.tool_name +
+        ". Switch mode with Shift+Tab or use a code step.",
+    };
+  if (await permission(ask, req.tool_name, input))
     return { behavior: "allow", updatedInput: input };
-  return { behavior: "deny", message: "Permission not granted." };
+  return {
+    behavior: "deny",
+    message: "Permission denied for " + req.tool_name + ".",
+  };
 }
 
 // Only accept simple, non-secret form fields. URL and credential flows stay native.

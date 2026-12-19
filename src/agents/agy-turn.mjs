@@ -9,27 +9,44 @@ export async function permissionReply(
   mode,
   ask,
   platform = process.platform,
+  onDeny,
 ) {
   const { toolCall: tool = {}, options = [] } = params;
   const once = options.find((o) => o.kind === "allow_once");
-  const deny = { outcome: { outcome: "cancelled" } };
-  if (!once || !ask) return deny;
+  const toolLabel = tool.title || tool.kind || "tool";
+  const fail = (reason) => {
+    onDeny?.(reason);
+    return { outcome: { outcome: "cancelled" } };
+  };
+  if (!once || !ask)
+    return fail("No interactive approval available for " + toolLabel + ".");
   if (mode === "plan" && !["read", "search", "fetch"].includes(tool.kind))
-    return deny;
-  const details = JSON.stringify(
+    return fail(
+      "Blocked in plan mode (read-only): " +
+        toolLabel +
+        " (" +
+        (tool.kind || "tool") +
+        "). Switch mode with Shift+Tab or use a code step.",
+    );
+  const rawDetails = JSON.stringify(
     { action: tool.title, locations: tool.locations, input: tool.rawInput },
     null,
     2,
   );
-  if (details.length > 12000 || (!tool.title && !tool.rawInput)) return deny;
+  if (!tool.title && !tool.rawInput)
+    return fail("Antigravity sent an empty permission request.");
+  const details =
+    rawDetails.length > 12000
+      ? rawDetails.slice(0, 12000) + "\n… (truncated)"
+      : rawDetails;
   const choice = await ask({
-    title: "Antigravity · " + (tool.title || tool.kind || "Tool request"),
+    title: "Antigravity · " + toolLabel,
     details,
     items: ["Deny", "Allow once"],
   });
   return choice === 1
     ? { outcome: { outcome: "selected", optionId: once.optionId } }
-    : deny;
+    : fail("Permission denied for " + toolLabel + ".");
 }
 
 export async function agyTurn({
@@ -61,6 +78,7 @@ export async function agyTurn({
     usage,
     actual = model,
     denied = false,
+    deniedReason = "",
     expected = 1;
   let finishChanges;
   const steps = [],
@@ -123,6 +141,10 @@ export async function agyTurn({
               p,
               mode,
               role === "improve" ? null : ask,
+              process.platform,
+              (reason) => {
+                deniedReason = reason;
+              },
             );
             signal.throwIfAborted();
             if (result.outcome.outcome === "cancelled") denied = true;
@@ -244,7 +266,8 @@ export async function agyTurn({
       } else {
         if (denied && !answer.trim())
           throw Error(
-            "Permission declined. Antigravity stopped without a reply.",
+            deniedReason ||
+              "Permission declined. Antigravity stopped without a reply.",
           );
         if (r.stopReason !== "end_turn" || !answer.trim())
           throw Error(
