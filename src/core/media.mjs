@@ -66,7 +66,9 @@ export function forAgent(a, files) {
   if (!["gemini", "agy"].includes(a)) return files;
   return files.map((x) => {
     if (!owned.has(x.f)) return x;
-    const f = path.resolve("tria-paste-" + crypto.randomUUID() + ".png");
+    const dir = path.resolve(".tria", "tmp");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const f = path.join(dir, "tria-paste-" + crypto.randomUUID() + ".png");
     fs.copyFileSync(x.f, f, fs.constants.COPYFILE_EXCL);
     owned.add(f);
     return { ...x, f };

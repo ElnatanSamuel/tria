@@ -581,6 +581,35 @@ test("manual multi-edit, rename and delete each prompt and reject stale files", 
   assert.equal(fs.existsSync(dest), false);
   assert.equal(count, 3);
 });
+test("plain json fences do not trigger manual edit prompts and inspect guards paths", async () => {
+  const { approveEdits, inspect } = await import("../src/agents/manual.mjs");
+  const never = async () => assert.fail("Unexpected edit prompt");
+  await approveEdits(
+    {
+      text: '```json\n{"path":"README.md","delete":true}\n```',
+    },
+    never,
+    noop,
+    AbortSignal.timeout(1000),
+  );
+  assert.throws(() => inspect("../escape.md"), /Invalid project path/);
+  assert.throws(() => inspect("/tmp/escape.md"), /Invalid project path/);
+  assert.throws(() => inspect(".env"), /Outside project or excluded/);
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "tria-root-"));
+  const real = path.join(base, "real");
+  const link = path.join(base, "link");
+  const old = process.cwd();
+  try {
+    fs.mkdirSync(real);
+    fs.symlinkSync(real, link);
+    fs.writeFileSync(path.join(real, "ok.txt"), "hello");
+    process.chdir(link);
+    assert.equal(inspect("ok.txt"), "hello");
+  } finally {
+    process.chdir(old);
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
 test("undo restores only the chosen file and refuses subsequent edits", async () => {
   const { beginChanges, undo } = await import("../src/core/changes.mjs");
   const session = {};
@@ -796,12 +825,17 @@ test("Antigravity offers only a single approval and preserves restricted mode", 
       { kind: "allow_once", optionId: "one" },
     ],
   };
+  const never = async () => assert.fail("Unexpected permission prompt");
+  assert.equal(
+    (await permissionReply(params, "plan", never, "darwin")).outcome.outcome,
+    "cancelled",
+  );
   const granted = await permissionReply(
-    params,
+    { ...params, toolCall: { kind: "read", title: "README.md" } },
     "plan",
     async (spec) => {
       assert.deepEqual(spec.items, ["Deny", "Allow once"]);
-      assert.match(spec.details, /pwd/);
+      assert.match(spec.details, /README\.md/);
       return 1;
     },
     "darwin",
@@ -811,7 +845,6 @@ test("Antigravity offers only a single approval and preserves restricted mode", 
     (await permissionReply(params, "auto", async () => 0)).outcome.outcome,
     "cancelled",
   );
-  const never = async () => assert.fail("Unexpected permission prompt");
   assert.equal(
     (
       await permissionReply(

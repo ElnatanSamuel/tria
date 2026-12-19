@@ -2,16 +2,10 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { detect } from "../agents/providers.mjs";
 import { envFor, gatewayConfigured } from "../agents/profiles.mjs";
-import { mcpArgs } from "./tools.mjs";
+import { mcpArgs, redact } from "./tools.mjs";
 
 export function advice(error) {
-  const msg = String(error?.message || error)
-    .replace(/https?:\/\/\S+/g, "[endpoint]")
-    .replace(
-      /(bearer\s+|(?:token|password|key|secret)[=: ]+)\S+/gi,
-      "$1[hidden]",
-    )
-    .slice(-800);
+  const msg = redact(error?.message || error).slice(-800);
   const hint = /ENOENT|not found/i.test(msg)
     ? "Run /doctor and check the CLI is on PATH."
     : /unauth|sign.in|login|401|403/i.test(msg)
@@ -138,18 +132,35 @@ export async function testMcp(url) {
           const data = block
             .split(/\r?\n/)
             .filter((l) => l.startsWith("data:"))
-            .map((l) => l.slice(5))
+            .map((l) => l.slice(5).trimStart())
             .join("\n");
           if (!data) continue;
-          const event = JSON.parse(data);
-          if (event.id === request.id && event.result) return event.result;
+          let event;
+          try {
+            event = JSON.parse(data);
+          } catch {
+            continue;
+          }
+          if (!event || typeof event !== "object") continue;
+          if (event.id === request.id && "result" in event)
+            return event.result;
           if (event.id === request.id && event.error)
             throw Error("MCP rejected " + method);
         }
       }
     }
-    const result = JSON.parse(body);
-    if (result.id !== request.id || !result.result)
+    let result;
+    try {
+      result = JSON.parse(body);
+    } catch {
+      throw Error("Invalid MCP response for " + method);
+    }
+    if (
+      !result ||
+      typeof result !== "object" ||
+      result.id !== request.id ||
+      !("result" in result)
+    )
       throw Error("MCP rejected " + method);
     return result.result;
   }

@@ -40,6 +40,7 @@ import {
   readDoc,
 } from "../core/tools.mjs";
 import { usageLine } from "../core/usage.mjs";
+import { inspect } from "../agents/manual.mjs";
 import { claudeRoute, gatewayConfigured } from "../agents/profiles.mjs";
 import React, { useState, useEffect, useMemo } from "react";
 import { render, Box, Text, useInput, useApp } from "ink";
@@ -764,6 +765,7 @@ function App() {
       if (cmd === "/export") {
         if (access === "plan") throw Error("Leave Plan mode before exporting.");
         const file = arg || "tria-chat-" + Date.now() + ".md";
+        inspect(file);
         fs.writeFileSync(
           file,
           "# " +
@@ -1243,7 +1245,7 @@ function App() {
         named &&
         !["/team", "/workflow", "/plan", "/approve"].includes(cmd)
       ) {
-        const f = skills().get(named);
+        const f = loadedSkills.get(named);
         if (!f) throw Error("Unknown command. Type / to explore.");
         const task = cmd === "/skill" ? arg.slice(named.length).trim() : arg;
         skill =

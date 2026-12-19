@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { policy } from "../core/project.mjs";
 
 export function agyLaunch(args, mode, platform = process.platform) {
@@ -47,7 +47,10 @@ export function watchChanges(report, { snapshot = false } = {}) {
         return;
       const stat = fs.lstatSync(file);
       if (!stat.isFile() || stat.size > 128 * 1024) return;
-      stamps.set(file, stat.ctimeMs);
+      stamps.set(
+        file,
+        `${stat.ctimeMs}:${stat.mtimeMs}:${stat.size}:${stat.ino}`,
+      );
       const data = fs.readFileSync(file);
       if (
         !data.includes(0) &&
@@ -61,7 +64,8 @@ export function watchChanges(report, { snapshot = false } = {}) {
     modes = new Map();
   function stamp(file) {
     try {
-      return fs.lstatSync(file).ctimeMs;
+      const s = fs.lstatSync(file);
+      return `${s.ctimeMs}:${s.mtimeMs}:${s.size}:${s.ino}`;
     } catch {
       return undefined;
     }
@@ -99,7 +103,8 @@ export function watchChanges(report, { snapshot = false } = {}) {
     }
   }
   scan(".");
-  function flush() {
+  let stopped = false;
+  function flush(async = false) {
     let count = 0;
     for (const [dir, info] of dirs) {
       if (remaining <= 0) break;
@@ -149,27 +154,49 @@ export function watchChanges(report, { snapshot = false } = {}) {
         });
         continue;
       }
-      const result = spawnSync("/usr/bin/diff", ["-U0", "-", "./" + file], {
-        input: before,
-        encoding: "utf8",
-        timeout: 500,
-      });
-      if (result.status === 1)
-        report({
-          title: "File changed",
-          detail: file,
-          lines: preview(result.stdout),
+      if (async) {
+        const child = execFile(
+          "diff",
+          ["-U0", "-", "./" + file],
+          { encoding: "utf8", timeout: 500 },
+          (err, stdout) => {
+            if (!stopped && err?.code === 1)
+              report({
+                title: "File changed",
+                detail: file,
+                lines: preview(stdout),
+              });
+          },
+        );
+        child.stdin?.on("error", () => {});
+        child.stdin?.end(before);
+      } else {
+        const result = spawnSync("diff", ["-U0", "-", "./" + file], {
+          input: before,
+          encoding: "utf8",
+          timeout: 500,
         });
+        if (result.status === 1)
+          report({
+            title: "File changed",
+            detail: file,
+            lines: preview(result.stdout),
+          });
+      }
       if (!snapshot && ++count >= 6) break;
     }
   }
   if (snapshot) return flush;
-  const timer = setInterval(flush, Math.min(1800, 300 + files.size));
+  const timer = setInterval(
+    () => flush(true),
+    Math.min(1800, 300 + files.size),
+  );
   return Object.assign(
     () => {
+      stopped = true;
       clearInterval(timer);
-      flush();
+      flush(false);
     },
-    { flush },
+    { flush: () => flush(false) },
   );
 }

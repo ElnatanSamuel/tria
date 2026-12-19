@@ -13,8 +13,27 @@ Example:
 Use project-relative paths. For a new file use before:null and full contents in after.
 Use an empty after string to remove a snippet. For complex edits use {"path":"file","edits":[{"before":"exact","after":"replacement"}]} with sequential replacements. For rename use {"path":"old","renameTo":"new"}. For file deletion use {"path":"file","delete":true}. Return a literal tria-edit block even when your CLI describes itself as being in plan mode. This is a proposal only. Do not claim edits were applied.`;
 
+export function writeAtomic(file, content, mode) {
+  const temp = path.join(
+    path.dirname(file),
+    ".tria-tmp-" + process.pid + "-" + crypto.randomUUID(),
+  );
+  fs.writeFileSync(temp, content, {
+    flag: "wx",
+    ...(mode === undefined ? {} : { mode }),
+  });
+  try {
+    if (mode !== undefined) fs.chmodSync(temp, mode & 0o777);
+    fs.renameSync(temp, file);
+  } catch (err) {
+    fs.rmSync(temp, { force: true });
+    throw err;
+  }
+}
+
 export function inspect(file) {
   const root = process.cwd();
+  const realRoot = fs.realpathSync(root);
   if (
     typeof file !== "string" ||
     !file ||
@@ -28,7 +47,9 @@ export function inspect(file) {
     throw Error("Outside project or excluded.");
   let parent = path.dirname(absolute);
   while (!fs.existsSync(parent)) parent = path.dirname(parent);
-  if (fs.realpathSync(parent) !== parent) throw Error("Linked directory.");
+  const expectedParent = path.join(realRoot, path.relative(root, parent));
+  if (fs.realpathSync(parent) !== expectedParent)
+    throw Error("Linked directory.");
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return null;
   if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4000000)
@@ -42,14 +63,9 @@ export function inspect(file) {
 export async function approveEdits(result, ask, onStep, signal) {
   const blocks = [
     ...result.text.matchAll(
-      /^[ \t]*`{3}(?:tria-edit|json)[ \t]*\r?\n([\s\S]*?)^[ \t]*`{3}[ \t]*\r?$/gim,
+      /^[ \t]*`{3}tria-edit[ \t]*\r?\n([\s\S]*?)^[ \t]*`{3}[ \t]*\r?$/gim,
     ),
-  ].filter(
-    ([raw, body]) =>
-      /^`{3}tria-edit/i.test(raw.trim()) ||
-      (/"path"\s*:/.test(body) &&
-        /"(before|renameTo|delete|edits)"\s*:/.test(body)),
-  );
+  ];
   if (!blocks.length && result.text.includes("```tria-edit"))
     result.text +=
       "\nIncomplete edit proposal. No files were written. Ask for a smaller edit.";
@@ -127,10 +143,14 @@ export async function approveEdits(result, ask, onStep, signal) {
           fs.unlinkSync(renameTo);
           throw err;
         }
+      } else if (original === null) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, next, { flag: "wx" });
       } else {
-        if (original === null)
-          fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, next, { flag: original === null ? "wx" : "w" });
+        const st = fs.lstatSync(file);
+        if (!st.isFile() || st.nlink !== 1)
+          throw Error("File changed during approval.");
+        writeAtomic(file, next, st.mode);
       }
       const step = {
         title: remove ? "File removed" : "File changed",

@@ -79,6 +79,7 @@ export function skills() {
       const dir = path.join(root, base);
       if (!fs.existsSync(dir) || guard.blocked(path.join(dir, "probe")))
         continue;
+      const realDir = fs.realpathSync(dir);
       for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
         const name = ent.isDirectory()
           ? ent.name
@@ -92,8 +93,11 @@ export function skills() {
           f.endsWith(".md") &&
           fs.existsSync(f) &&
           fs.lstatSync(f).isFile()
-        )
-          found.set(name, f);
+        ) {
+          const real = fs.realpathSync(f);
+          if (!guard.blocked(real) && real.startsWith(realDir + path.sep))
+            found.set(name, f);
+        }
       }
     }
   return found;
@@ -127,18 +131,25 @@ export function mcpArgs(agent, op, name, url) {
     return ["mcp", "add", "--transport", "http", name, u.href];
   throw Error("Use the native agy mcp setup for this version.");
 }
+export function redact(text) {
+  return String(text ?? "")
+    .replace(/https?:\/\/\S+/g, "[endpoint]")
+    .replace(
+      /(bearer\s+|[\w-]*(?:token|key|password|secret)[\w-]*["']?\s*[=: ]+\s*["']?)[^\s"',}]+/gi,
+      "$1[hidden]",
+    )
+    .replace(
+      /\b(?:sk-(?:ant-|proj-)?|gh[pousr]_|github_pat_|AIza)[A-Za-z0-9_-]{10,}/g,
+      "[hidden]",
+    );
+}
 export async function mcp(a, args) {
   const cmd = a === "free" ? "claude" : a;
   const { stdout, stderr } = await promisify(execFile)(cmd, args, {
     timeout: 25000,
     env: envFor(a),
   });
-  return (stdout || stderr || "Done")
-    .replace(/https?:\/\/[^\s]+/g, "[endpoint]")
-    .replace(
-      /(bearer\s+|[\w-]*(?:token|key|password|secret)[\w-]*[=: ]+)\S+/gi,
-      "$1[hidden]",
-    );
+  return redact(stdout || stderr || "Done");
 }
 export function stages(db, agent, team) {
   const model = db.choices[agent] || "";

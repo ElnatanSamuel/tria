@@ -14,15 +14,7 @@ export async function permissionReply(
   const once = options.find((o) => o.kind === "allow_once");
   const deny = { outcome: { outcome: "cancelled" } };
   if (!once || !ask) return deny;
-  if (
-    mode === "plan" &&
-    ![
-      "read",
-      "search",
-      "fetch",
-      ...(platform === "darwin" ? ["execute"] : []),
-    ].includes(tool.kind)
-  )
+  if (mode === "plan" && !["read", "search", "fetch"].includes(tool.kind))
     return deny;
   const details = JSON.stringify(
     { action: tool.title, locations: tool.locations, input: tool.rawInput },

@@ -10,10 +10,15 @@ export function usageSummary(sessions, now = new Date()) {
   for (const session of sessions)
     for (const { at, usage: u } of session.turns) {
       if (!at || at < week || at > now) continue;
+      const input = u?.input_tokens ?? u?.input;
+      const output = u?.output_tokens ?? u?.output;
       const count =
         u?.total_tokens ??
         u?.total ??
-        (u?.input_tokens ?? u?.input) + (u?.output_tokens ?? u?.output);
+        (Number.isFinite(input) || Number.isFinite(output)
+          ? (Number.isFinite(input) ? input : 0) +
+            (Number.isFinite(output) ? output : 0)
+          : NaN);
       if (!Number.isFinite(count)) {
         missing++;
         continue;

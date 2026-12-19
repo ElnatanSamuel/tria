@@ -4,17 +4,25 @@ import os from "node:os";
 import { createHash } from "node:crypto";
 export function openProject() {
   const home = path.join(os.homedir(), ".tria-cli");
-  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const file = path.join(
     home,
     createHash("sha256").update(process.cwd()).digest("hex") + ".json",
   );
-  const db = fs.existsSync(file)
-    ? JSON.parse(fs.readFileSync(file, "utf8"))
-    : { sessions: [], choices: {}, recent: {} };
+  let db = { sessions: [], choices: {}, recent: {} };
+  if (fs.existsSync(file)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+        throw Error("State root must be a JSON object.");
+      db = { sessions: [], choices: {}, recent: {}, ...parsed };
+    } catch (e) {
+      throw Error("Corrupt project state (" + file + "): " + e.message);
+    }
+  }
   const save = () => {
     const temp = file + "." + process.pid;
-    fs.writeFileSync(temp, JSON.stringify(db));
+    fs.writeFileSync(temp, JSON.stringify(db), { mode: 0o600 });
     fs.renameSync(temp, file);
   };
   return { db, save };

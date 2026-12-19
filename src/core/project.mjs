@@ -17,6 +17,8 @@ const defaults = [
   "*.key",
   "*.pem",
   ".ssh/",
+  ".aws/",
+  ".tria/tmp/",
   ".DS_Store",
   "dist/",
   "build/",
@@ -46,11 +48,21 @@ export function exclude(pattern) {
 export function policy() {
   const custom = lines(policyFile);
   const matcher = ignore().add(lines(".gitignore")).add(custom).add(defaults);
+  const cwd = process.cwd();
+  const realCwd = fs.realpathSync(cwd);
   const blocked = (f) => {
-    const rel = path.relative(process.cwd(), path.resolve(f));
-    if (!rel) return false;
-    const local = !rel.startsWith("../") && rel !== "..";
-    return matcher.ignores(local ? rel : path.basename(f));
+    const abs = path.resolve(f);
+    for (const base of cwd === realCwd ? [cwd] : [cwd, realCwd]) {
+      const rel = path.relative(base, abs);
+      if (!rel) return false;
+      if (!rel.startsWith("../") && rel !== "..") return matcher.ignores(rel);
+    }
+    const normalized = abs
+      .slice(path.parse(abs).root.length)
+      .split(path.sep)
+      .filter(Boolean)
+      .join("/");
+    return Boolean(normalized && matcher.ignores(normalized));
   };
   return {
     blocked,

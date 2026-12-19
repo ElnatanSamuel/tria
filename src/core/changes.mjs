@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { watchChanges } from "../agents/activity.mjs";
-import { inspect } from "../agents/manual.mjs";
+import { inspect, writeAtomic } from "../agents/manual.mjs";
 
 const memory = new WeakMap();
 export function beginChanges(session, task) {
@@ -64,10 +64,12 @@ export async function undo(session, ask) {
     return "Cancelled.";
   if (inspect(file) !== after) throw Error("File changed during confirmation.");
   if (before === null) fs.unlinkSync(file);
-  else {
-    if (after === null) fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, before, { flag: after === null ? "wx" : "w", mode });
-    if (after === null && mode) fs.chmodSync(file, mode & 0o777);
+  else if (after === null) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, before, { flag: "wx", mode });
+    if (mode) fs.chmodSync(file, mode & 0o777);
+  } else {
+    writeAtomic(file, before, mode);
   }
   turn.edits.splice(turn.edits.indexOf(edit), 1);
   return "Undid changes to " + file;

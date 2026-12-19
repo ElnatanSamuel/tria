@@ -14,10 +14,15 @@ export function claudeRoute() {
   ]) {
     if (!fs.existsSync(f)) continue;
     try {
+      const stat = fs.statSync(f);
+      if (!stat.isFile() || stat.size > 256000)
+        return "unverified Claude settings";
       const raw = fs.readFileSync(f, "utf8");
-      if (!raw.includes("ANTHROPIC_BASE_URL")) continue;
       const value = JSON.parse(raw)?.env?.ANTHROPIC_BASE_URL;
-      if (value) urls.push(value);
+      if (value !== undefined && value !== null && value !== "") {
+        if (typeof value !== "string") return "unverified Claude settings";
+        urls.push(value);
+      }
     } catch {
       return "unverified Claude settings";
     }
@@ -45,10 +50,14 @@ export function envFor(a) {
   if (a !== "codex") {
     delete env.OPENAI_API_KEY;
     delete env.CODEX_API_KEY;
+    delete env.OPENAI_BASE_URL;
+    delete env.CODEX_BASE_URL;
   }
   if (!["agy", "gemini"].includes(a)) {
     delete env.GEMINI_API_KEY;
     delete env.GOOGLE_API_KEY;
+    delete env.GEMINI_BASE_URL;
+    delete env.GOOGLE_GEMINI_BASE_URL;
   }
   if (a !== "claude") delete env.CLAUDE_CODE_OAUTH_TOKEN;
   if (a !== "claude" && a !== "free") {
