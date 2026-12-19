@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+.tria/
+*.zip
+*.tgz
+*.log
+.env*
+*.key
+*.pem
+.DS_Store

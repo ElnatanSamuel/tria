@@ -1,0 +1,175 @@
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { policy } from "../core/project.mjs";
+
+export function agyLaunch(args, mode, platform = process.platform) {
+  return launch("agy", args, mode, platform);
+}
+export function launch(bin, args, mode, platform = process.platform) {
+  if (mode !== "plan" || platform !== "darwin") return [bin, args];
+  // Keep the agent and its local server inside the same write restriction.
+  const root = JSON.stringify(fs.realpathSync("."));
+  const profile =
+    "(version 1)(allow default)(deny file-write* (subpath " + root + "))";
+  return [
+    "/usr/bin/sandbox-exec",
+    [
+      "-p",
+      profile,
+      bin,
+      ...(bin === "agy" && args[0] !== "acp" ? ["--no-server"] : []),
+      ...args,
+    ],
+  ];
+}
+
+export function preview(diff) {
+  return String(diff || "")
+    .split("\n")
+    .filter((line) => /^[+-]/.test(line) && !/^(--- |\+\+\+ )/.test(line));
+}
+
+// Some agy versions emit only a tool name. Compare local text before and
+// after writes, including untracked files and projects without Git.
+export function watchChanges(report, { snapshot = false } = {}) {
+  const { blocked } = policy();
+  const files = new Map(),
+    stamps = new Map();
+  let budget = 8 * 1024 * 1024,
+    remaining = 3000;
+  function read(file) {
+    try {
+      if (
+        blocked(file) ||
+        fs.realpathSync(file) !== path.join(process.cwd(), file)
+      )
+        return;
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.size > 128 * 1024) return;
+      stamps.set(file, stat.ctimeMs);
+      const data = fs.readFileSync(file);
+      if (
+        !data.includes(0) &&
+        (!snapshot || Buffer.from(data.toString()).equals(data))
+      )
+        return data;
+    } catch {}
+  }
+  const dirs = new Map(),
+    created = new Set(),
+    modes = new Map();
+  function stamp(file) {
+    try {
+      return fs.lstatSync(file).ctimeMs;
+    } catch {
+      return undefined;
+    }
+  }
+  function scan(dir, fresh = false) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const known = dirs.get(dir)?.names;
+    dirs.set(dir, {
+      time: stamp(dir),
+      names: new Set(entries.map((e) => e.name)),
+    });
+    for (const entry of entries) {
+      if (known?.has(entry.name)) continue;
+      if (--remaining < 0 || budget <= 0) break;
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory() && !blocked(path.join(file, ".probe")))
+        scan(file, fresh);
+      if (!entry.isFile()) continue;
+      const data = read(file);
+      if (data && data.length <= budget) {
+        modes.set(file, fs.statSync(file, { throwIfNoEntry: false })?.mode);
+        budget -= data.length;
+        files.set(file, fresh ? Buffer.alloc(0) : data);
+        if (fresh) {
+          created.add(file);
+          stamps.delete(file);
+          budget += data.length;
+        }
+      }
+    }
+  }
+  scan(".");
+  function flush() {
+    let count = 0;
+    for (const [dir, info] of dirs) {
+      if (remaining <= 0) break;
+      if (stamp(dir) !== info.time) {
+        try {
+          if (fs.realpathSync(dir) === path.resolve(dir)) scan(dir, true);
+        } catch {}
+      }
+    }
+    for (const [file, before] of files) {
+      const time = stamp(file);
+      if (time === undefined) {
+        if (!fs.existsSync(file)) {
+          files.delete(file);
+          budget += before.length;
+          report({
+            before: before.toString(),
+            after: null,
+            mode: modes.get(file),
+            title: "File removed",
+            detail: file,
+            lines: before
+              .toString()
+              .split("\n")
+              .map((line) => "-" + line),
+          });
+          if (!snapshot && ++count >= 6) break;
+        }
+        continue;
+      }
+      if (!snapshot && time === stamps.get(file)) continue;
+      const after = read(file);
+      if (!after || (before.equals(after) && !(snapshot && created.has(file))))
+        continue;
+      budget += before.length - after.length;
+      if (budget < 0) {
+        files.delete(file);
+        continue;
+      }
+      files.set(file, after);
+      if (snapshot) {
+        report({
+          detail: file,
+          before: created.has(file) ? null : before.toString(),
+          after: after.toString(),
+          mode: modes.get(file),
+        });
+        continue;
+      }
+      const result = spawnSync("/usr/bin/diff", ["-U0", "-", "./" + file], {
+        input: before,
+        encoding: "utf8",
+        timeout: 500,
+      });
+      if (result.status === 1)
+        report({
+          title: "File changed",
+          detail: file,
+          lines: preview(result.stdout),
+        });
+      if (!snapshot && ++count >= 6) break;
+    }
+  }
+  if (snapshot) return flush;
+  const timer = setInterval(flush, Math.min(1800, 300 + files.size));
+  return Object.assign(
+    () => {
+      clearInterval(timer);
+      flush();
+    },
+    { flush },
+  );
+}

@@ -1,0 +1,292 @@
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { envFor } from "./profiles.mjs";
+import { stopGroup } from "../core/controls.mjs";
+import { launch, watchChanges } from "./activity.mjs";
+
+export async function permissionReply(
+  params,
+  mode,
+  ask,
+  platform = process.platform,
+) {
+  const { toolCall: tool = {}, options = [] } = params;
+  const once = options.find((o) => o.kind === "allow_once");
+  const deny = { outcome: { outcome: "cancelled" } };
+  if (!once || !ask) return deny;
+  if (
+    mode === "plan" &&
+    ![
+      "read",
+      "search",
+      "fetch",
+      ...(platform === "darwin" ? ["execute"] : []),
+    ].includes(tool.kind)
+  )
+    return deny;
+  const details = JSON.stringify(
+    { action: tool.title, locations: tool.locations, input: tool.rawInput },
+    null,
+    2,
+  );
+  if (details.length > 12000 || (!tool.title && !tool.rawInput)) return deny;
+  const choice = await ask({
+    title: "Antigravity · " + (tool.title || tool.kind || "Tool request"),
+    details,
+    items: ["Deny", "Allow once"],
+  });
+  return choice === 1
+    ? { outcome: { outcome: "selected", optionId: once.optionId } }
+    : deny;
+}
+
+export async function agyTurn({
+  model,
+  effort,
+  prompt,
+  mode,
+  id,
+  signal,
+  ask,
+  onStep,
+  onThinking,
+  update,
+  role,
+}) {
+  signal.throwIfAborted();
+  const args = ["acp", "--stdio"];
+  if (mode === "full") args.push("--dangerously-skip-permissions");
+  const [bin, argv] = launch("agy", args, mode);
+  const child = spawn(bin, argv, { detached: true, env: envFor("agy") });
+  const stop = () => stopGroup(child);
+  const send = (data) =>
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
+  const rpc = (id, method, params) => send({ id, method, params });
+  let sessionId,
+    answer = "",
+    err = "",
+    setup = true,
+    usage,
+    actual = model,
+    denied = false,
+    expected = 1;
+  let finishChanges;
+  const steps = [],
+    calls = new Map();
+  function step(s) {
+    steps.push(s);
+    if (steps.length > 40) steps.shift();
+    onStep?.(s);
+    update("Working…");
+  }
+  signal.addEventListener("abort", stop, { once: true });
+  child.stdin.on("error", () => {});
+  child.on("error", (e) => (err = e.message));
+  child.stderr
+    .setEncoding("utf8")
+    .on("data", (chunk) => (err = (err + chunk).slice(-900)));
+  const timer = setTimeout(() => {
+    if (setup) {
+      err = "Antigravity session startup timed out.";
+      stop();
+    }
+  }, 45000);
+  function applyEffort() {
+    if (!effort) return start();
+    expected = 6;
+    rpc(6, "session/set_config_option", {
+      sessionId,
+      configId: "thought_level",
+      value: effort,
+    });
+  }
+  function start() {
+    setup = false;
+    clearTimeout(timer);
+    if (onStep && mode !== "plan") finishChanges = watchChanges(step);
+    expected = 5;
+    rpc(5, "session/prompt", {
+      sessionId,
+      prompt: [{ type: "text", text: prompt }],
+    });
+  }
+  try {
+    rpc(1, "initialize", { protocolVersion: 1, clientCapabilities: {} });
+    for await (const line of createInterface({ input: child.stdout })) {
+      signal.throwIfAborted();
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (msg.method) {
+        const p = msg.params || {};
+        if (msg.id != null) {
+          if (
+            msg.method === "session/request_permission" &&
+            p.sessionId === sessionId
+          ) {
+            const result = await permissionReply(
+              p,
+              mode,
+              role === "improve" ? null : ask,
+            );
+            signal.throwIfAborted();
+            if (result.outcome.outcome === "cancelled") denied = true;
+            send({ id: msg.id, result });
+          } else
+            send({
+              id: msg.id,
+              error: { code: -32601, message: "Unsupported client request" },
+            });
+          continue;
+        }
+        if (
+          setup ||
+          msg.method !== "session/update" ||
+          p.sessionId !== sessionId
+        )
+          continue;
+        const u = p.update || {};
+        if (u.sessionUpdate === "agent_thought_chunk") {
+          onThinking?.(u.summary || "");
+          continue;
+        }
+        if (
+          u.sessionUpdate === "agent_message_chunk" &&
+          u.content?.type === "text"
+        ) {
+          answer += u.content.text;
+          update(answer);
+        }
+        if (["tool_call", "tool_call_update"].includes(u.sessionUpdate)) {
+          const prior = calls.get(u.toolCallId);
+          const tool = { ...prior, ...u };
+          calls.set(u.toolCallId, tool);
+          const detail =
+            tool.locations?.[0]?.path ||
+            tool.rawInput?.file_path ||
+            tool.rawInput?.AbsolutePath ||
+            tool.rawInput?.TargetFile ||
+            tool.rawInput?.CommandLine ||
+            tool.rawInput?.command ||
+            tool.title ||
+            "";
+          const title =
+            {
+              read: "Reading file",
+              edit: "Editing file",
+              execute: "Running command",
+              search: "Searching",
+            }[tool.kind] || "Tool";
+          if (
+            !prior ||
+            (detail &&
+              detail !== prior.display &&
+              tool.status !== "completed" &&
+              tool.status !== "failed")
+          ) {
+            tool.display = detail;
+            if (answer && !answer.endsWith("\n")) answer += "\n\n";
+            step({ title, detail: String(detail), eventId: u.toolCallId });
+          }
+          if (["completed", "failed"].includes(tool.status)) {
+            finishChanges?.flush();
+            if (
+              ![...calls.values()].some((c) =>
+                ["pending", "in_progress"].includes(c.status),
+              )
+            )
+              onThinking?.();
+          }
+        }
+        continue;
+      }
+      if (msg.id !== expected) continue;
+      if (msg.error)
+        throw Error(
+          (expected === 2 && id
+            ? "Could not resume Antigravity. Use /detach. "
+            : "") + msg.error.message,
+        );
+      const r = msg.result || {};
+      if (expected === 1) {
+        expected = 2;
+        rpc(2, id ? "session/load" : "session/new", {
+          cwd: process.cwd(),
+          mcpServers: [],
+          ...(id ? { sessionId: id } : {}),
+        });
+      } else if (expected === 2) {
+        sessionId = r.sessionId || id;
+        if (!sessionId || (id && id !== sessionId))
+          throw Error("Invalid Antigravity session.");
+        actual = model || r.models?.currentModelId || "default";
+        expected = 3;
+        rpc(3, "session/set_mode", {
+          sessionId,
+          modeId:
+            { plan: "plan", edits: "accept-edits", auto: "auto" }[mode] ||
+            "default",
+        });
+      } else if (expected === 3) {
+        if (model) {
+          expected = 4;
+          rpc(4, "session/set_model", { sessionId, modelId: model });
+        } else applyEffort();
+      } else if (expected === 4) applyEffort();
+      else if (expected === 6) {
+        if (
+          r.configOptions?.find((o) => o.id === "thought_level")
+            ?.currentValue !== effort
+        )
+          throw Error(
+            "Antigravity did not accept this effort. Use /effort default.",
+          );
+        actual = actual.replace(
+          /-(low|medium|high|xhigh|max|none)$/,
+          "-" + effort,
+        );
+        start();
+      } else {
+        if (denied && !answer.trim())
+          throw Error(
+            "Permission declined. Antigravity stopped without a reply.",
+          );
+        if (r.stopReason !== "end_turn" || !answer.trim())
+          throw Error(
+            "Antigravity ended without a complete reply (" +
+              (r.stopReason || "no output") +
+              "). Check /doctor.",
+          );
+        if (r.usage)
+          usage = {
+            input_tokens: r.usage.inputTokens,
+            output_tokens: r.usage.outputTokens,
+            total_tokens: r.usage.totalTokens,
+          };
+
+        return {
+          a: "agy",
+          model: actual,
+          text: answer.trim(),
+          nativeId: sessionId,
+          steps,
+          usage,
+        };
+      }
+    }
+    signal.throwIfAborted();
+    throw Error(
+      err || "Antigravity disconnected. Check /doctor and agy acp --help.",
+    );
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+
+    finishChanges?.();
+    child.stdin.end();
+    stop();
+  }
+}

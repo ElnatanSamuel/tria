@@ -1,0 +1,96 @@
+import fs from "node:fs";
+import path from "node:path";
+import ignore from "ignore";
+
+export const policyFile = ".triaignore";
+const defaults = [
+  ".git/",
+  "node_modules/",
+  ".next/",
+  ".expo/",
+  ".turbo/",
+  ".cache/",
+  "coverage/",
+  "target/",
+  ".env",
+  ".env.*",
+  "*.key",
+  "*.pem",
+  ".ssh/",
+  ".DS_Store",
+  "dist/",
+  "build/",
+  ".venv/",
+  "__pycache__/",
+  "*.min.js",
+  "*.min.css",
+  "*.map",
+  "package-lock.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "bun.lockb",
+];
+function lines(name) {
+  if (!fs.existsSync(name)) return "";
+  const stat = fs.lstatSync(name);
+  if (!stat.isFile() || stat.size > 256000)
+    throw Error("Invalid ignore file: " + name);
+  return fs.readFileSync(name, "utf8");
+}
+export function exclude(pattern) {
+  if (!pattern || /[\r\n]/.test(pattern) || pattern.startsWith("!"))
+    throw Error("Use a path or glob, e.g. /ignore private/");
+  lines(policyFile);
+  fs.appendFileSync(policyFile, "\n" + pattern + "\n");
+}
+export function policy() {
+  const custom = lines(policyFile);
+  const matcher = ignore().add(lines(".gitignore")).add(custom).add(defaults);
+  const blocked = (f) => {
+    const rel = path.relative(process.cwd(), path.resolve(f));
+    if (!rel) return false;
+    const local = !rel.startsWith("../") && rel !== "..";
+    return matcher.ignores(local ? rel : path.basename(f));
+  };
+  return {
+    blocked,
+    custom: [...defaults, custom].join("\n"),
+    patterns: custom,
+    assert(f) {
+      if (blocked(f) || blocked(fs.realpathSync(f)))
+        throw Error("Excluded by project ignore rules.");
+    },
+  };
+}
+export function tree() {
+  const { blocked } = policy(),
+    out = ["."];
+  function walk(dir, depth) {
+    if (depth >= 4 || out.length >= 80) return;
+    for (const item of fs
+      .readdirSync(dir, { withFileTypes: true })
+      .sort(
+        (a, b) =>
+          Number(b.isDirectory()) - Number(a.isDirectory()) ||
+          a.name.localeCompare(b.name),
+      )) {
+      if (out.length >= 80) return;
+      const f = path.join(dir, item.name);
+      if (
+        item.isSymbolicLink() ||
+        blocked(f) ||
+        (blocked(path.join(f, ".probe")) && item.isDirectory())
+      )
+        continue;
+      out.push(
+        "  ".repeat(depth) +
+          "├─ " +
+          item.name +
+          (item.isDirectory() ? "/" : ""),
+      );
+      if (item.isDirectory()) walk(f, depth + 1);
+    }
+  }
+  walk(".", 0);
+  return out.join("\n") + (out.length >= 80 ? "\n… limited to 80 entries" : "");
+}

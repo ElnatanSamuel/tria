@@ -1,0 +1,181 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { detect } from "../agents/providers.mjs";
+import { envFor, gatewayConfigured } from "../agents/profiles.mjs";
+import { mcpArgs } from "./tools.mjs";
+
+export function advice(error) {
+  const msg = String(error?.message || error)
+    .replace(/https?:\/\/\S+/g, "[endpoint]")
+    .replace(
+      /(bearer\s+|(?:token|password|key|secret)[=: ]+)\S+/gi,
+      "$1[hidden]",
+    )
+    .slice(-800);
+  const hint = /ENOENT|not found/i.test(msg)
+    ? "Run /doctor and check the CLI is on PATH."
+    : /unauth|sign.in|login|401|403/i.test(msg)
+      ? "Use /auth for this provider, then retry."
+      : /rate.limit|429|quota/i.test(msg)
+        ? "Check /usage or switch providers."
+        : /thread|conversation.*(missing|invalid)/i.test(msg)
+          ? "Use /detach to start fresh provider threads."
+          : /timeout|timed out|ECONN/i.test(msg)
+            ? "Check connectivity and the provider status."
+            : "";
+  return [msg, hint].filter(Boolean).join("\n");
+}
+export async function doctor() {
+  const rows = [
+    "Node " +
+      process.version +
+      " · " +
+      process.platform +
+      " · " +
+      (Number(process.versions.node.split(".")[0]) >= 22
+        ? "compatible"
+        : "requires Node 22+"),
+  ];
+  await Promise.all(
+    ["codex", "claude", "gemini", "agy"].map(async (a) => {
+      if (!detect(a)) {
+        rows.push(a + " · missing · /auth " + a);
+        return;
+      }
+      const check = async (args) => {
+        const { stdout, stderr } = await promisify(execFile)(a, args, {
+          timeout: 10000,
+          env: envFor(a),
+          maxBuffer: 500000,
+        });
+        return stdout || stderr;
+      };
+      const get = async (args) => check(args).catch(() => null);
+      const help = await get(["--help"]);
+      const version = await get(["--version"]);
+      const expected = {
+        claude: "--permission-mode",
+        gemini: "--approval-mode",
+        agy: "acp",
+        codex: "app-server",
+      }[a];
+      let auth = "check in /auth";
+      if (a === "codex")
+        auth = /logged in/i.test((await get(["login", "status"])) || "")
+          ? "signed in"
+          : "login unconfirmed";
+      if (a === "claude") {
+        try {
+          auth = JSON.parse(await check(["auth", "status", "--json"])).loggedIn
+            ? "signed in"
+            : "login required";
+        } catch {
+          auth = "login unconfirmed";
+        }
+      }
+      if (a === "agy" && (await get(["models"]))?.match(/gemini-|claude-/))
+        auth = "models available";
+      const list = await get(["mcp", "list"]);
+      const status =
+        list === null
+          ? "check failed"
+          : !list.trim() || /no .*servers|none configured/i.test(list)
+            ? "none"
+            : "listed";
+      rows.push(
+        [
+          a,
+          version?.trim().split("\n")[0].slice(0, 70) || "version unknown",
+          help?.includes(expected) ? "CLI supported" : "verify " + expected,
+          auth,
+          "MCP " + status,
+        ].join(" · "),
+      );
+    }),
+  );
+  rows.push("Custom Gateway (experimental) · " + (gatewayConfigured() ? "configured" : "off"));
+  return rows.join("\n");
+}
+
+// Probe only an explicitly supplied HTTP endpoint. Never invoke its tools.
+export async function testMcp(url) {
+  mcpArgs("codex", "add", "probe", url);
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+  };
+  let id = 0;
+  async function rpc(method, params = {}, notify = false) {
+    const request = { jsonrpc: "2.0", method, params };
+    if (!notify) request.id = ++id;
+    const response = await fetch(url, {
+      method: "POST",
+      headers,
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+      body: JSON.stringify(request),
+    });
+    if (!response.ok)
+      throw Error("MCP " + method + " failed · HTTP " + response.status);
+    const session = response.headers.get("mcp-session-id");
+    if (session) headers["Mcp-Session-Id"] = session;
+    if (notify) {
+      await response.body?.cancel();
+      return;
+    }
+    const sse = response.headers
+      .get("content-type")
+      ?.includes("text/event-stream");
+    let body = "";
+    const decoder = new TextDecoder();
+    for await (const chunk of response.body) {
+      body += decoder.decode(chunk, { stream: true });
+      if (body.length > 1000000) throw Error("MCP response too large.");
+      if (sse) {
+        const blocks = body.split(/\r?\n\r?\n/);
+        body = blocks.pop();
+        for (const block of blocks) {
+          const data = block
+            .split(/\r?\n/)
+            .filter((l) => l.startsWith("data:"))
+            .map((l) => l.slice(5))
+            .join("\n");
+          if (!data) continue;
+          const event = JSON.parse(data);
+          if (event.id === request.id && event.result) return event.result;
+          if (event.id === request.id && event.error)
+            throw Error("MCP rejected " + method);
+        }
+      }
+    }
+    const result = JSON.parse(body);
+    if (result.id !== request.id || !result.result)
+      throw Error("MCP rejected " + method);
+    return result.result;
+  }
+  const hello = await rpc("initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "tria", version: "0.8.0-beta.2" },
+  });
+  headers["MCP-Protocol-Version"] = hello.protocolVersion;
+  await rpc("notifications/initialized", {}, true);
+  const names = [];
+  let cursor;
+  if (hello.capabilities?.tools)
+    do {
+      const page = await rpc("tools/list", cursor ? { cursor } : {});
+      names.push(...page.tools.map((t) => t.name));
+      cursor = page.nextCursor;
+    } while (cursor && id < 12);
+  return (
+    "Connected · " +
+    hello.serverInfo.name +
+    " · " +
+    names.length +
+    " tools" +
+    (cursor ? " (partial)" : "") +
+    "\n" +
+    names.join("\n")
+  );
+}

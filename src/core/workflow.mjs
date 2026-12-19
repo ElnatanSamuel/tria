@@ -1,0 +1,284 @@
+import { stageProgress } from "./progress.mjs";
+import { manualPrompt, approveEdits } from "../agents/manual.mjs";
+import { claudeRoute } from "../agents/profiles.mjs";
+import { effective } from "../agents/interaction.mjs";
+import path from "node:path";
+import { run, installed } from "../agents/engines.mjs";
+import { discard, forAgent } from "./media.mjs";
+import { promptFor, preserveDetails } from "./prompts.mjs";
+import { tree } from "./project.mjs";
+
+const LIMIT_RE =
+  /rate[\s_-]*limit|usage[\s_-]*limit|quota|too many requests|\b429\b|limit (?:reached|exceeded)|exceeded.*limit|out of credits?|credit balance|overloaded|capacity|try again later|resets? (?:in|at)\b|billing/i;
+
+export function isLimitError(err) {
+  return LIMIT_RE.test(String(err?.message || err || ""));
+}
+
+export function nativeKey(a, model, role, access, route = "", effort = "") {
+  return JSON.stringify([
+    a,
+    model,
+    role,
+    ...(route ? [route] : []),
+    ...(effort ? ["effort=" + effort] : []),
+    ...(access === "manual" && ["chat", "code"].includes(role)
+      ? ["manual"]
+      : []),
+  ]);
+}
+
+// Keep a fixed history snapshot so later stages get each handoff only once.
+export async function runWorkflow({
+  q,
+  files,
+  session,
+  steps,
+  signal,
+  mode,
+  work,
+  stream,
+  shared,
+  skill,
+  rtk,
+  guard,
+  onTurn,
+  preview,
+  ask,
+  access = "manual",
+  approved,
+  checkpoint,
+  execute = run,
+  available = installed,
+  onNotice,
+  authorize,
+  onStep,
+}) {
+  const sent = files.map((x) => path.basename(x.f));
+  const original = q,
+    history = session.turns.slice();
+  let plan = approved || "",
+    implementation = "";
+
+  const outputs = [];
+  // Validate the entire route before sharing the first prompt.
+  for (const stage of steps) {
+    effective(stage.a, stage.role, access);
+    if (stage.custom && access === "plan" && stage.role === "code")
+      throw Error("Leave Plan mode to run editing steps.");
+  }
+  for (const stage of steps) {
+    const { role, custom } = stage;
+    if (custom && role === "code") {
+      stream("");
+      if (
+        (await ask({
+          title:
+            custom.label +
+            " · " +
+            stage.a +
+            " / " +
+            (stage.model || "default") +
+            (stage.effort ? " · " + stage.effort : "") +
+            " · " +
+            access +
+            "\n" +
+            custom.instruction,
+          items: ["Stop workflow", "Continue to editing"],
+        })) !== 1
+      )
+        return false;
+    }
+    const progress = stageProgress(onStep);
+    let a = stage.a,
+      model = stage.model,
+      effort = stage.effort;
+    let r,
+      skipped = false;
+    while (true) {
+      const route = ["claude", "free"].includes(a) ? claudeRoute() : "";
+      if (route && authorize && !(await authorize(a, route))) return false;
+      const key = nativeKey(a, model, role, access, route, effort);
+      const prior =
+        custom || role === "improve" ? undefined : session.native?.[key];
+      const permission = effective(a, role, access);
+      signal.throwIfAborted();
+      work(
+        (custom?.label ||
+          (steps.length > 1
+            ? steps.indexOf(stage) + 1 + "/" + steps.length + " · " + role
+            : role === "chat"
+              ? ""
+              : role)) +
+          (custom || steps.length > 1 || role !== "chat" ? "   ·   " : "") +
+          a +
+          " / " +
+          (model || "default") +
+          (effort ? " · " + effort : ""),
+      );
+      stream("");
+      const prompt = promptFor({
+        role,
+        request: q,
+        history: history.slice(prior?.offset || 0),
+        notes: session.notes,
+        shared,
+        projectTree:
+          role !== "improve" && !prior && history.length === 0
+            ? (() => {
+                try {
+                  return tree();
+                } catch {
+                  return "";
+                }
+              })()
+            : "",
+        skill: custom ? custom.skill : skill,
+        custom: custom && { ...custom, outputs },
+        plan: custom ? "" : plan,
+        implementation: custom ? "" : implementation,
+        rtk,
+        ignore: guard.custom,
+      });
+      const inputs = role === "improve" ? [] : forAgent(a, files);
+      try {
+        const manual = permission === "manual";
+        const output = manual
+          ? (text) => stream(text.split("```tria-edit")[0])
+          : stream;
+        r = await execute(
+          a,
+          model,
+          manual ? prompt + manualPrompt : prompt,
+          inputs,
+          signal,
+          output,
+          role,
+          {
+            mode: manual ? "plan" : permission,
+            effort,
+            id: prior?.id,
+            ask,
+            onStep: progress.record,
+            onThinking: progress.thinking,
+          },
+        );
+        signal.throwIfAborted();
+        if (manual) {
+          stream("");
+          await approveEdits(r, ask, progress.record, signal);
+        }
+        if (progress.steps.length) r.steps = progress.steps;
+        r._key = key;
+        break;
+      } catch (err) {
+        if (signal.aborted || !isLimitError(err) || !ask) throw err;
+        const alts = available.filter((cand) => {
+          if (cand === a || (cand === "free" && !claudeRoute())) return false;
+          if (
+            role !== "improve" &&
+            files.some((f) => f.type.startsWith("audio")) &&
+            !["agy", "gemini"].includes(cand)
+          )
+            return false;
+          try {
+            effective(cand, role, access);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        const items = [
+          ...alts.map((cand) => "Switch to " + cand),
+          "Retry " + a,
+          ...(!custom && ["improve", "review"].includes(role)
+            ? ["Skip " + role + " stage"]
+            : []),
+          "Stop workflow",
+        ];
+        work("");
+        stream("");
+        const summary = String(err.message || err).slice(0, 220);
+        const choice = await ask({
+          title:
+            a +
+            " (" +
+            role +
+            ") hit a limit:\n" +
+            summary +
+            "\nChoose how to continue:",
+          items,
+        });
+        if (
+          !Number.isInteger(choice) ||
+          choice < 0 ||
+          choice >= items.length - 1
+        )
+          return false;
+        if (choice === alts.length + 1) {
+          skipped = true;
+          onNotice?.(
+            "Skipped " + role + " stage",
+            a + " hit a limit. Continuing workflow.",
+          );
+          break;
+        }
+        if (choice < alts.length) {
+          if (
+            access === "full" &&
+            ["code", "chat"].includes(role) &&
+            (await ask({
+              title: "Allow full access for " + alts[choice] + "?",
+              items: ["Cancel", "Allow once"],
+            })) !== 1
+          )
+            return false;
+          onNotice?.(
+            "Switched " + role + " agent",
+            a + " hit a limit. Using " + alts[choice] + ".",
+          );
+          a = alts[choice];
+          model = "";
+          effort = undefined;
+        }
+      } finally {
+        discard(inputs.filter((x) => !files.includes(x)));
+      }
+    }
+    if (skipped) continue;
+    const key = r._key;
+    delete r._key;
+    const turn = {
+      at: Date.now(),
+      ...(custom ? { workflowStep: custom.label } : {}),
+      q: original + (sent.length ? " [files: " + sent.join(", ") + "]" : ""),
+      role,
+      ...(effort ? { effort } : {}),
+      ...r,
+    };
+    if (custom) outputs.push({ step: custom.label, output: r.text });
+    if (!custom && role !== "improve" && r.nativeId) {
+      session.native ??= {};
+      session.native[key] = {
+        id: r.nativeId,
+        offset: session.turns.length + 1,
+      };
+    }
+    if (role === "plan") session.pendingPlan = { text: r.text, q, files: sent };
+    onTurn(turn);
+    if (role === "improve") {
+      if (mode === "preview") {
+        const ok = await preview();
+        if (ok === 2) return false;
+        if (ok === 0) q = r.text;
+      } else q = preserveDetails(original, r.text);
+    }
+    if (role === "plan") {
+      plan = r.text;
+      const decision = await checkpoint(steps.some((s) => s.role === "code"));
+      if (decision !== "approve") return false;
+    }
+    if (role === "code") implementation = r.text;
+  }
+  return true;
+}

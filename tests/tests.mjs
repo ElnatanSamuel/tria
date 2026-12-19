@@ -1,0 +1,303 @@
+import "./test-sandbox.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { request, meter, run, limits } from "../src/agents/engines.mjs";
+const pic = { f: path.resolve("fixture.png"), type: "image/png" };
+fs.writeFileSync(pic.f, "fixture bytes");
+const audio = { ...pic, type: "audio/wav" };
+test("attachment adapters and model flags", () => {
+  const [args] = request("codex", "chosen", "test", [pic]);
+  assert(args.includes("--image") && args.includes("chosen"));
+  assert.equal(
+    JSON.parse(request("claude", "", "test", [pic])[1]).message.content[0]
+      .source.data,
+    fs.readFileSync(pic.f, "base64"),
+  );
+  for (const a of ["codex", "claude"])
+    assert.throws(() => request(a, "", "test", [audio]), /Audio/);
+  for (const a of ["gemini", "agy"])
+    assert.match(request(a, "", "test", [audio])[1], /read_file/);
+});
+test("stream parsers, native quota reports and usage", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-test-")),
+    old = process.env.PATH;
+  process.env.PATH = dir + ":" + old;
+  try {
+    const usage = { input_tokens: 23, output_tokens: 8 };
+    const samples = {
+      codex: [
+        {
+          type: "item.completed",
+          item: { type: "agent_message", text: "yes" },
+        },
+        { type: "turn.completed", usage },
+      ],
+      claude: [{ type: "result", result: "yes", usage }],
+      gemini: [
+        { type: "message", role: "assistant", content: "yes" },
+        { type: "result", stats: usage },
+      ],
+      agy: [{ event: "result", result: { response: "yes", usage } }],
+    };
+    for (const [a, events] of Object.entries(samples)) {
+      fs.writeFileSync(
+        path.join(dir, a),
+        '#!/bin/sh\nif [ "$1" = app-server ]; then read line; echo \'{"id":1,"result":{}}\'; read line; read line; echo \'{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":37}}}}\'; exit; fi\nif [ "$2" = /usage ]; then echo report; exit; fi\ncat >/dev/null\ncat <<EOF\n' +
+          events.map((x) => JSON.stringify(x)).join("\n") +
+          "\nEOF\n",
+        { mode: 0o700 },
+      );
+      const r = await run(
+        a,
+        "",
+        "test",
+        [],
+        new AbortController().signal,
+        () => {},
+      );
+      assert.equal(r.text, "yes");
+      assert.equal(meter(r.usage), "in 23  out 8");
+    }
+    assert.match(await limits("codex"), /37%/);
+    assert.equal(await limits("agy"), "report");
+  } finally {
+    process.env.PATH = old;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+import { stages, mcpArgs, skills, readDoc } from "../src/core/tools.mjs";
+test("role routing and optimizer settings", () => {
+  const db = {
+    choices: { codex: "default" },
+    roles: {
+      code: { a: "claude", model: "sonnet" },
+      review: { a: "agy", model: "reviewer" },
+    },
+    improve: "always",
+  };
+  const pipeline = stages(db, "codex", true);
+  assert.deepEqual(
+    pipeline.map((x) => x.role),
+    ["improve", "plan", "code", "review"],
+  );
+  assert.equal(pipeline[2].model, "sonnet");
+  db.improve = "off";
+  assert.deepEqual(
+    stages(db, "codex", false).map((x) => x.role),
+    ["chat"],
+  );
+});
+test("MCP configuration arguments", () => {
+  const url = "https://example.org/mcp";
+  for (const a of ["claude", "gemini", "agy", "codex", "free"]) {
+    assert(mcpArgs(a, "add", "docs", url).includes(url));
+    assert.throws(() => mcpArgs(a, "add", "docs", url + "?secret=1"));
+    assert.throws(() => mcpArgs(a, "add", "--bad", url));
+    assert.deepEqual(mcpArgs(a, "list"), ["mcp", "list"]);
+  }
+});
+test("project skill discovery", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-test-")),
+    old = process.cwd();
+  try {
+    process.chdir(dir);
+    fs.mkdirSync(".tria/skills/example", { recursive: true });
+    fs.writeFileSync(".tria/skills/example/SKILL.md", "Test");
+    assert.equal(readDoc(skills().get("example")), "Test");
+  } finally {
+    process.chdir(old);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+import { usageSummary } from "../src/core/usage.mjs";
+import { policy, exclude, tree } from "../src/core/project.mjs";
+import { promptFor, preserveDetails } from "../src/core/prompts.mjs";
+test("calendar totals separate missing reports and omit the eighth day", () => {
+  const now = new Date(2026, 5, 10, 12);
+  const turns = [10, 4, 3].map((day) => ({
+    at: +new Date(2026, 5, day, 1),
+    usage: { input_tokens: 8, output_tokens: 3 },
+  }));
+  turns.push({ at: +now });
+  assert.deepEqual(usageSummary([{ turns }], now), {
+    today: 11,
+    seven: 22,
+    missing: 1,
+  });
+});
+test("excluded files and symlinks stay out of the project tree and document reader", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-")),
+    old = process.cwd();
+  try {
+    process.chdir(dir);
+    fs.mkdirSync("private");
+    fs.writeFileSync("private/test.md", "hidden");
+    fs.writeFileSync(".env", "hidden");
+    fs.symlinkSync("private/test.md", "link.md");
+    exclude("private/");
+    assert.throws(() => readDoc("private/test.md"));
+    assert.throws(() => policy().assert("link.md"));
+    assert.doesNotMatch(tree(), /private|\.env|link.md/);
+  } finally {
+    process.chdir(old);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+test("prompt avoids duplicated requests and keeps concrete details", () => {
+  assert.equal(preserveDetails("Keep 20 rows", "Keep rows"), "Keep 20 rows");
+  assert.equal(
+    preserveDetails("Preserve 10 rows please", "Keep 10 rows"),
+    "Keep 10 rows",
+  );
+  const prompt = promptFor({
+    request: "Keep 10 rows",
+    role: "code",
+    history: [],
+    plan: "Use a limit",
+    ignore: "",
+  });
+  assert.equal(prompt.split("Keep 10 rows").length, 2);
+});
+import { checkpoint } from "../src/core/checkpoint.mjs";
+import { cycle, primary } from "../src/core/controls.mjs";
+import { execFileSync } from "node:child_process";
+test("mode cycling excludes unrestricted access and follows provider support", () => {
+  assert.equal(primary.length, 7);
+  assert.equal(cycle("codex", "auto"), "manual");
+  assert.equal(cycle("gemini", "edits"), "manual");
+  assert.equal(cycle("agy", "manual"), "plan");
+  assert.equal(cycle("agy", "auto"), "manual");
+  assert.equal(cycle("claude", "manual"), "plan");
+});
+test("checkpoint preserves worktree and index without touching untracked files", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "tria-git-"));
+  const git = (...args) =>
+    execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const write = (s) => fs.writeFileSync(path.join(cwd, "file"), s);
+  try {
+    git("init", "-q");
+    git("config", "user.email", "test@example.org");
+    git("config", "user.name", "Test");
+    write("base");
+    git("add", "file");
+    git("commit", "-qm", "base");
+    write("staged");
+    git("add", "file");
+    write("unstaged");
+    fs.writeFileSync(path.join(cwd, "untracked"), "outside");
+    const status = git("status", "--porcelain");
+    const ref = await checkpoint(cwd);
+    assert.equal(git("show", ref + ":file"), "unstaged");
+    assert.equal(git("show", ":file"), "staged");
+    assert.equal(git("status", "--porcelain"), status);
+    assert.equal(git("ls-tree", "--name-only", ref), "file");
+    write("later edit");
+    git("restore", "--source=" + ref, "--worktree", "--", "file");
+    assert.equal(fs.readFileSync(path.join(cwd, "file"), "utf8"), "unstaged");
+    assert.equal(git("show", ":file"), "staged");
+    assert.equal(
+      fs.readFileSync(path.join(cwd, "untracked"), "utf8"),
+      "outside",
+    );
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+import { knot, showKnot } from "../src/core/brand.mjs";
+test("startup knot fits the header and falls back to plain text", () => {
+  assert.deepEqual(
+    knot.split("\n").map((s) => s.length),
+    [10, 10, 10, 10],
+  );
+  assert.equal(showKnot(80, {}), true);
+  assert.equal(showKnot(40, {}), false);
+  assert.equal(showKnot(80, { TRIA_LOGO: "0" }), false);
+  assert.equal(showKnot(80, { TERM: "dumb" }), false);
+});
+
+import { envFor } from "../src/agents/profiles.mjs";
+test("Claude follows the configured gateway and returns to normal after removal", () => {
+  assert.equal(envFor("claude").ANTHROPIC_BASE_URL, undefined);
+  process.env.ANTHROPIC_BASE_URL = "https://example.invalid";
+  try {
+    for (const agent of ["claude", "free"])
+      assert.equal(envFor(agent).ANTHROPIC_BASE_URL, "https://example.invalid");
+    assert.equal(envFor("codex").ANTHROPIC_BASE_URL, undefined);
+  } finally {
+    delete process.env.ANTHROPIC_BASE_URL;
+    assert.equal(envFor("claude").ANTHROPIC_BASE_URL, undefined);
+    assert.throws(() => envFor("free"), /No gateway/);
+  }
+});
+import { slashMatches, moveSelection } from "../src/core/controls.mjs";
+import { commands, settingsCommands } from "../src/core/tools.mjs";
+test("slash picker opens immediately, filters, wraps, and excludes settings", () => {
+  const names = slashMatches("/", commands);
+  assert.equal(names.length, 7);
+  assert.ok(!names.includes("skills"));
+  assert.ok(names.includes("workflow"));
+  for (const k of Object.keys(settingsCommands)) {
+    assert.ok(!names.includes(k));
+    assert.ok(!slashMatches("/" + k, commands).includes(k));
+  }
+  assert.deepEqual(slashMatches("/paste", commands), []);
+  assert.deepEqual(names.slice(0, 2), ["agent", "models"]);
+  assert.equal(moveSelection(0, -1, names.length), names.length - 1);
+  assert.equal(moveSelection(names.length - 1, 1, names.length), 0);
+  assert.deepEqual(slashMatches("/age", commands), ["agent"]);
+  assert.deepEqual(slashMatches("/rev", commands, ["review-pr"]), ["review-pr"]);
+  for (const text of ["hello", "/plan something", "/tmp/file.png", "/unknown"])
+    assert.deepEqual(slashMatches(text, commands), []);
+});
+import { detect, installProvider } from "../src/agents/providers.mjs";
+import { usageLine } from "../src/core/usage.mjs";
+test("one installed provider is enough for detection", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-cli-"));
+  try {
+    assert.equal(detect("codex", dir), false);
+    fs.writeFileSync(path.join(dir, "agy"), "#!/bin/sh\n", { mode: 0o700 });
+    assert.equal(detect("agy", dir), true);
+    assert.equal(detect("claude", dir), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+test("official packages only, no inherited provider key in installer", () => {
+  process.env.AGY_API_KEY = "fixture";
+  try {
+    installProvider("codex", (bin, args, config) => {
+      assert.equal(bin, "npm");
+      assert.equal(args.at(-1), "@openai/codex@latest");
+      assert.equal(config.env.AGY_API_KEY, undefined);
+      return { status: 0 };
+    });
+    assert.equal(envFor("codex").AGY_API_KEY, undefined);
+    assert.throws(() => installProvider("agy"), /official installer/);
+  } finally {
+    delete process.env.AGY_API_KEY;
+  }
+});
+test("narrow token footer retains both periods", () => {
+  assert.match(usageLine([], 40), /Today 0.*7d 0/);
+});
+import { claudeRoute } from "../src/agents/profiles.mjs";
+test("detects project Claude settings and shows only the host", () => {
+  fs.mkdirSync(".claude");
+  try {
+    fs.writeFileSync(
+      ".claude/settings.json",
+      JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: "http://127.0.0.1:3210/api/test?sample=example",
+        },
+      }),
+    );
+    assert.equal(claudeRoute(), "127.0.0.1:3210");
+    assert.equal(envFor("free").CLAUDE_CONFIG_DIR, undefined);
+  } finally {
+    fs.rmSync(".claude", { recursive: true, force: true });
+  }
+});

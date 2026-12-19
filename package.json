@@ -1,0 +1,34 @@
+{
+  "name": "tria",
+  "version": "0.8.0-beta.2",
+  "description": "A terminal workspace for coding agents",
+  "scripts": {
+    "build": "rm -rf dist && mkdir -p dist/ui dist/agents dist/core && esbuild src/ui/*.jsx --outdir=dist/ui --out-extension:.js=.mjs --platform=node --format=esm && cp src/ui/*.mjs dist/ui/ && cp src/agents/*.mjs dist/agents/ && cp src/core/*.mjs dist/core/",
+    "test": "npm run build && node --test tests/tests.mjs tests/interaction.test.mjs",
+    "format": "prettier --write \"src/**/*.jsx\" \"src/**/*.mjs\" \"tests/**/*.mjs\""
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "chalk": "^6.0.1",
+    "cli-highlight": "^2.1.11",
+    "ink": "^6.8.0",
+    "marked": "^15.0.12",
+    "react": "^19.3.1",
+    "wrap-ansi": "^9.0.2",
+    "ignore": "^7.0.5"
+  },
+  "private": true,
+  "bin": {
+    "tria": "dist/ui/tria.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "prettier": "^3.6.0"
+  }
+}

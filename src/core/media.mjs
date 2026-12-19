@@ -1,0 +1,69 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { attach } from "../agents/engines.mjs";
+export const spool = fs.mkdtempSync(path.join(os.tmpdir(), "tria-paste-"));
+const owned = new Set();
+process.on("exit", () => {
+  discard();
+  fs.rmSync(spool, { force: true, recursive: true });
+});
+export function discard(files) {
+  for (const f of files ? files.map((x) => x.f) : [...owned])
+    if (owned.has(f)) {
+      fs.rmSync(f, { force: true });
+      owned.delete(f);
+    }
+}
+export function receive(file) {
+  const item = attach(file);
+  owned.add(item.f);
+  return item;
+}
+export function paste() {
+  if (process.platform !== "darwin")
+    throw Error("On this platform use tria --window and paste there.");
+  const file = path.join(spool, "clipboard-" + Date.now() + ".png");
+  const script = `ObjC.import('AppKit')
+ function run(args){
+ const pb=$.NSPasteboard.generalPasteboard
+ const files=pb.propertyListForType($.NSFilenamesPboardType)
+ if(files && files.count>0){
+  const p=ObjC.unwrap(files.objectAtIndex(0))
+  if(/\\.(png|jpe?g|gif|webp|mp3|wav|m4a|aac|flac|ogg)$/i.test(p))return "FILE:"+p
+ }
+ const png=pb.dataForType("public.png")
+ if(png && png.writeToFileAtomically(args[0],true))return "SAVED"
+ const img=$.NSImage.alloc.initWithPasteboard(pb)
+ if(!img || !img.isValid)throw Error("Copy an image first.")
+ const tiff=img.TIFFRepresentation
+ if(!tiff)throw Error("Copy an image first.")
+ const rep=$.NSBitmapImageRep.imageRepWithData(tiff)
+ if(!rep)throw Error("Cannot decode clipboard image.")
+ const data=rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG,$.NSDictionary.dictionary)
+ if(!data || !data.writeToFileAtomically(args[0],true))throw Error("Cannot save image")
+ return "SAVED"
+ }`;
+  const out = execFileSync(
+    "/usr/bin/osascript",
+    ["-l", "JavaScript", "-e", script, file],
+    {
+      encoding: "utf8",
+      timeout: 10000,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  ).trim();
+  if (out.startsWith("FILE:")) return attach(out.slice(5));
+  return receive(file);
+}
+export function forAgent(a, files) {
+  if (!["gemini", "agy"].includes(a)) return files;
+  return files.map((x) => {
+    if (!owned.has(x.f)) return x;
+    const f = path.resolve("tria-paste-" + crypto.randomUUID() + ".png");
+    fs.copyFileSync(x.f, f, fs.constants.COPYFILE_EXCL);
+    owned.add(f);
+    return { ...x, f };
+  });
+}

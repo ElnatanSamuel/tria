@@ -1,0 +1,1790 @@
+#!/usr/bin/env node
+import { selectEffort } from "./effort.mjs";
+import { effortLabel, savedEffort } from "../agents/effort.mjs";
+import { effortKey } from "../agents/effort.mjs";
+import { copyText, copyToClipboard, mouseMode } from "./clipboard.mjs";
+import { doctor, testMcp, advice } from "../core/diagnostics.mjs";
+import { updateInstall } from "../core/update.mjs";
+import { beginChanges, undo } from "../core/changes.mjs";
+import { openEditor } from "./links.mjs";
+import { workflowMenu, prepareFlow } from "./workflows.mjs";
+import { transcript } from "./transcript.mjs";
+import { fileLink, linkMarkdown } from "./links.mjs";
+import { checkpoint } from "../core/checkpoint.mjs";
+import {
+  queuedAccess,
+  cycle,
+  primary,
+  slashMatches,
+  moveSelection,
+} from "../core/controls.mjs";
+import { fileURLToPath } from "node:url";
+import Dialog from "./Dialog.mjs";
+import { openGoogle } from "../agents/setup.mjs";
+import { modes, supported, cliFlags } from "../agents/interaction.mjs";
+import { runWorkflow, nativeKey } from "../core/workflow.mjs";
+import { createMenus } from "./menus.mjs";
+import { providers, installProvider } from "../agents/providers.mjs";
+import { refreshProviders } from "../agents/engines.mjs";
+import { Message, Status, FilesPane } from "./Chat.mjs";
+import { policy, exclude, tree } from "../core/project.mjs";
+import { authenticate, hasRtk } from "../agents/setup.mjs";
+import { discard, paste, receive } from "../core/media.mjs";
+import {
+  commands,
+  settingsCommands,
+  themes,
+  skills,
+  roles,
+  stages,
+  readDoc,
+} from "../core/tools.mjs";
+import { usageLine } from "../core/usage.mjs";
+import { claudeRoute, gatewayConfigured } from "../agents/profiles.mjs";
+import React, { useState, useEffect, useMemo } from "react";
+import { render, Box, Text, useInput, useApp } from "ink";
+import TextInput from "./Prompt.mjs";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import { openProject } from "../core/store.mjs";
+import path from "node:path";
+
+import { stripVTControlCharacters as clean } from "node:util";
+import chalk from "chalk";
+import { highlight } from "cli-highlight";
+import { marked } from "marked";
+import {
+  agents,
+  installed,
+  attach,
+  limits,
+  models,
+  exec,
+} from "../agents/engines.mjs";
+process.umask(0o077);
+const { db, save } = openProject();
+if (!process.env.TRIA_IDE && db.editor) process.env.TRIA_IDE = db.editor;
+let activated = null;
+let session = db.sessions[0] || { turns: [], notes: "" };
+let controller,
+  seq = 0,
+  pending;
+const rtk = hasRtk();
+db.roles ??= {};
+db.flows ??= {};
+let [purple, mint] = themes[db.theme] || themes.Dark;
+const safe = (s) => clean(String(s)).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+function format(s) {
+  try {
+    return marked
+      .lexer(safe(s))
+      .map((t) => {
+        if (t.type === "code")
+          return (
+            "\n" +
+            highlight(t.text, {
+              language: t.lang?.split(" ")[0],
+              ignoreIllegals: true,
+            }) +
+            "\n"
+          );
+        if (t.type === "heading")
+          return (
+            (purple.startsWith("#") ? chalk.bold.hex(purple) : chalk.bold.cyan)(
+              t.text,
+            ) + "\n"
+          );
+        return linkMarkdown(t.raw)
+          .replace(/\*\*(.+?)\*\*/g, (_, x) => chalk.bold(x))
+          .replace(/\x60([^\x60]+)\x60/g, (_, x) => chalk.cyan(x));
+      })
+      .join("")
+      .trim();
+  } catch {
+    return safe(s);
+  }
+}
+const allCommands = { ...commands, ...settingsCommands };
+const help =
+  "Drag to select · Ctrl+Y copy answer · /copy for more · PgUp/PgDn scroll\nShift+Tab mode · Ctrl+T details · Ctrl+E editor · Esc stop\n" +
+  Object.entries(commands)
+    .map(([k, v]) => ("/" + k).padEnd(14) + v)
+    .join("\n") +
+  "\n\nUse /workflow new to create a slash command. Run /workflow TASK to execute plan → code → review.\nRun /settings for mode, auth, improve, themes, rules, mcp, skills & git tools.";
+const info = (t) =>
+  (({
+    claude: "Claude Code",
+    free: "Custom Gateway",
+    codex: "Codex",
+    agy: "Antigravity",
+    gemini: "Gemini",
+  })[t.a] || t.a) +
+  "  /  " +
+  (t.model || "default") +
+  effortLabel(t.effort);
+function historyOf(chat) {
+  return (
+    chat.inputs ||
+    chat.turns
+      .filter((t) => !["review", "improve"].includes(t.role))
+      .map((t) => t.q)
+      .slice(-100)
+  );
+}
+function App() {
+  const app = useApp();
+
+  const [theme, paint] = useState(db.theme || "Dark");
+  const [dialog, openDialog] = useState(null);
+  const [, redraw] = useState(0);
+  const [size, setSize] = useState(() => ({
+    rows: process.stdout.rows || 24,
+    cols: process.stdout.columns || 80,
+  }));
+  const [scrollOffset, setScrollOffset] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => redraw((n) => n + 1), 60000);
+    return () => clearInterval(id);
+  }, []);
+  useEffect(() => {
+    const onResize = () =>
+      setSize({
+        rows: process.stdout.rows || 24,
+        cols: process.stdout.columns || 80,
+      });
+    process.stdout.on("resize", onResize);
+    return () => process.stdout.off("resize", onResize);
+  }, []);
+  const [selectedAccess, changeMode] = useState("manual");
+  const [agent, setAgent] = useState(
+      activated ||
+        (installed.includes(db.lastAgent) && db.lastAgent !== "free"
+          ? db.lastAgent
+          : null) ||
+        (installed.includes(session.agent) && session.agent !== "free"
+          ? session.agent
+          : installed[0] || "codex"),
+    ),
+    [draft, set] = useState(""),
+    [files, queue] = useState([]),
+    [menu, show] = useState(null),
+    [idx, index] = useState(0),
+    [busy, work] = useState(""),
+    [expanded, setExpanded] = useState(false),
+    [live, stream] = useState(""),
+    [liveSteps, setLiveSteps] = useState([]),
+    [startedAt, setStartedAt] = useState(0),
+    [tick, time] = useState(0),
+    [auto, setAuto] = useState(false);
+  const [sentHistory, remember] = useState(() => historyOf(session));
+  const [promptQueue, setPromptQueue] = useState([]);
+  const promptQueueRef = React.useRef([]);
+  const submitRef = React.useRef();
+  submitRef.current = submit;
+  const [showFiles, toggleFiles] = useState(Boolean(db.showFiles));
+  useEffect(() => {
+    if (Boolean(db.showFiles) !== showFiles) {
+      db.showFiles = showFiles;
+      save();
+    }
+  }, [showFiles]);
+  const [fileIdx, setFileIdx] = useState(0);
+  const [touchedFiles, setTouchedFiles] = useState([]);
+  const refreshTouched = React.useCallback(async () => {
+    try {
+      const { blocked } = policy();
+      const raw = await exec(
+        "git",
+        ["status", "--porcelain", "-z", "--no-renames", "-uall"],
+        true,
+      );
+      const entries = raw
+        .split("\0")
+        .filter(Boolean)
+        .map((line) => ({
+          status: line.slice(0, 2).trim() || "M",
+          path: line.slice(3),
+        }))
+        .filter((x) => x.path && !blocked(x.path));
+      if (!showFiles) {
+        setTouchedFiles(entries);
+        return;
+      }
+      const numRaw = await exec("git", [
+        "diff",
+        "--numstat",
+        "--relative",
+        "HEAD",
+      ]).catch(() => "");
+      const stats = new Map();
+      for (const l of numRaw.split("\n").filter(Boolean)) {
+        const [a, r, p] = l.split("\t");
+        if (p) stats.set(p, { added: Number(a) || 0, removed: Number(r) || 0 });
+      }
+      const next = await Promise.all(
+        entries.slice(0, 30).map(async (e) => {
+          const st = stats.get(e.path) || { added: 0, removed: 0 };
+          let diff = "";
+          if (e.status !== "??") {
+            diff = await exec("git", [
+              "--literal-pathspecs",
+              "diff",
+              "--relative",
+              "--no-ext-diff",
+              "HEAD",
+              "--",
+              e.path,
+            ]).catch(() => "");
+          }
+          return { ...e, ...st, diff };
+        }),
+      );
+      setTouchedFiles(next);
+      setFileIdx((i) => Math.min(i, Math.max(0, next.length - 1)));
+    } catch {
+      setTouchedFiles([]);
+    }
+  }, [showFiles]);
+  useEffect(() => {
+    void refreshTouched();
+  }, [refreshTouched]);
+  const trusted = React.useRef("");
+  const [screen, resetScreen] = useState(0);
+  const [log, write] = useState([
+    {
+      id: 0,
+      title: "Tria",
+      body: session.turns.length
+        ? "Resumed · " + session.turns[0].q.slice(0, 48)
+        : installed.length
+          ? "Type / for commands & skills    ↑↓ history    Shift+Tab mode"
+          : "Use /tools → auth to set up your first agent.",
+    },
+  ]);
+  const loadedSkills = useMemo(() => {
+    try {
+      return skills();
+    } catch {
+      return new Map();
+    }
+  }, []);
+  const flowNames = Object.keys(db.flows);
+  const skillNames = useMemo(() => [...loadedSkills.keys()], [loadedSkills]);
+  const add = (
+    title,
+    body,
+    rich = false,
+    steps = undefined,
+    summary = "",
+    attachments = [],
+  ) => {
+    write((l) => [
+      ...l,
+      { id: ++seq, title, body, rich, steps, summary, attachments },
+    ]);
+    setScrollOffset(0);
+  };
+  const pick = (title, items, choose) => {
+    index(0);
+    show({ title, items, choose });
+  };
+  function ask(spec) {
+    if (spec.details) add("Permission request", spec.details);
+    return new Promise((resolve, reject) => {
+      const signal = controller?.signal;
+      const abort = () => finish(null);
+      function finish(value) {
+        signal?.removeEventListener("abort", abort);
+        openDialog(null);
+        if (value === null) {
+          reject(Error("Cancelled. No further steps will run."));
+          controller?.abort();
+        } else resolve(value);
+      }
+      if (signal?.aborted) return finish(null);
+      signal?.addEventListener("abort", abort, { once: true });
+      openDialog({ ...spec, key: ++seq, finish });
+    });
+  }
+  const switchTo = (a) => {
+    changeMode((current) => (current === "plan" ? "plan" : "manual"));
+    if (a === "free") {
+      if (!gatewayConfigured())
+        return add(
+          "Claude Code",
+          "No gateway detected. Select /claude to use your normal Claude Code configuration.",
+        );
+    }
+    db.lastAgent = a;
+    save();
+    setAgent(a);
+    setAuto(false);
+  };
+  const currentEffort = savedEffort(db, agent, db.choices[agent]);
+  const chooseModel = async (m, requested = "", explicit = false) => {
+    const model = m === "default" ? "" : m;
+    let effort;
+    try {
+      effort = await selectEffort(
+        agent,
+        model,
+        ask,
+        savedEffort(db, agent, model),
+        requested,
+        explicit,
+      );
+    } catch (e) {
+      if (!e.message.startsWith("Cancelled")) add("Effort", e.message);
+      return;
+    }
+    db.efforts ??= {};
+    db.efforts[effortKey(agent, model)] = effort;
+    db.lastAgent = agent;
+    db.choices[agent] = m === "default" ? "" : m;
+    if (db.choices[agent])
+      db.recent[agent] = [...new Set([m, ...(db.recent[agent] || [])])].slice(
+        0,
+        10,
+      );
+    save();
+    if (!explicit) setAuto(false);
+    add("Model", agent + " / " + (model || "default") + effortLabel(effort));
+  };
+  useEffect(() => {
+    if (busy) {
+      const h = setInterval(() => time((v) => v + 1), 100);
+      return () => clearInterval(h);
+    }
+  }, [busy]);
+  function enqueue(item) {
+    if (files.length >= 4) {
+      discard([item]);
+      return add(
+        "Attachments",
+        "Four files per turn. Clear files to start over.",
+      );
+    }
+    queue([...files, item]);
+  }
+  useEffect(() => {
+    const inbox = process.env.TRIA_INBOX;
+    if (!inbox || busy) return;
+    const timer = setInterval(() => {
+      try {
+        const f = fs
+          .readdirSync(inbox)
+          .find((x) => /^paste-[a-f0-9-]+\.png$/.test(x));
+        if (!f) return;
+        const dest = path.join(
+          inbox,
+          "image-" + crypto.randomUUID().slice(0, 8) + ".png",
+        );
+        fs.renameSync(path.join(inbox, f), dest);
+        enqueue(receive(dest));
+      } catch (e) {
+        add("Paste", e.message);
+      }
+    }, 300);
+    return () => clearInterval(timer);
+  }, [busy, files]);
+  const { settings, docs, servers } = createMenus({
+    ask,
+    agent,
+    pick,
+    add,
+    work,
+    set,
+    save,
+    db,
+  });
+  const shortcuts = primary;
+  const matchesFor = (line) =>
+    line === "/"
+      ? shortcuts
+      : slashMatches(line, commands, [...flowNames, ...skillNames]);
+  function actions() {
+    const names = shortcuts;
+    pick(
+      "COMMANDS",
+      names.map(
+        (k) => ("/" + k).padEnd(15) + (commands[k] || "Saved workflow"),
+      ),
+      (_, i) => void submit("/" + names[i], true),
+    );
+  }
+  function pickFile() {
+    if (process.platform !== "darwin") {
+      set("/attach ");
+      return;
+    }
+    try {
+      enqueue(
+        attach(
+          execFileSync(
+            "/usr/bin/osascript",
+            [
+              "-e",
+              'POSIX path of (choose file with prompt "Choose an image or audio file")',
+            ],
+            { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+          ).trim(),
+        ),
+      );
+    } catch (e) {
+      if (!e.status) add("Attachment", e.message);
+    }
+  }
+  function copy(kind) {
+    try {
+      const latest = log.findLast((item) => item.title === "You")?.body;
+      copyToClipboard(copyText(session, kind, latest));
+      add(
+        "Copied",
+        kind === "all"
+          ? "Chat copied to clipboard."
+          : "Last " + kind + " copied to clipboard.",
+      );
+    } catch (e) {
+      add("Clipboard", e.message);
+    }
+  }
+  useInput((s, k) => {
+    if (k.ctrl && s === "y" && !dialog) {
+      copy("answer");
+      return;
+    }
+    if (k.ctrl && s === "c") {
+      controller?.abort();
+      app.exit();
+      return;
+    }
+    if (k.ctrl && s === "t") {
+      setExpanded((v) => !v);
+      setScrollOffset(0);
+      return;
+    }
+    const wheel = s.match(/\x1b?\[<(\d+);\d+;\d+[mM]/);
+    if (wheel) {
+      const code = Number(wheel[1]);
+      if (code === 64) setScrollOffset((o) => o + 3);
+      else if (code === 65) setScrollOffset((o) => Math.max(0, o - 3));
+      return;
+    }
+    if (k.pageUp) {
+      setScrollOffset((o) => o + Math.max(4, size.rows - 10));
+      return;
+    }
+    if (k.pageDown) {
+      setScrollOffset((o) => Math.max(0, o - Math.max(4, size.rows - 10)));
+      return;
+    }
+    if (dialog) return;
+    if (busy) {
+      if (k.escape) {
+        controller?.abort();
+        return;
+      }
+      if (suggestions.length && (k.upArrow || k.downArrow)) {
+        selectCommand((i) =>
+          moveSelection(i, k.upArrow ? -1 : 1, suggestions.length),
+        );
+      }
+      return;
+    }
+    if (menu) {
+      if (k.escape) {
+        menu.cancel?.();
+        show(null);
+      }
+      if (k.upArrow || k.downArrow)
+        index(
+          (idx + (k.upArrow ? -1 : 1) + menu.items.length) % menu.items.length,
+        );
+      if (k.return) {
+        show(null);
+        menu.choose(menu.items[idx], idx);
+      }
+      return;
+    }
+    if (suggestions.length && (k.upArrow || k.downArrow)) {
+      selectCommand((i) =>
+        moveSelection(i, k.upArrow ? -1 : 1, suggestions.length),
+      );
+      return;
+    }
+    if (
+      (k.ctrl && (s === "v" || s === "V")) ||
+      (k.super && (s === "v" || s === "V")) ||
+      s === "\x16" ||
+      s === "\x1b[118;5u" ||
+      s === "\x1b[86;5u" ||
+      s === "\x1b[118;9u" ||
+      s === "\x1b[86;9u"
+    ) {
+      try {
+        enqueue(paste());
+      } catch (e) {
+        const msg = e?.stderr?.toString().trim() || e?.message || "";
+        add(
+          "Clipboard",
+          msg.includes("Copy an image first")
+            ? "Copy an image first, or use /attach to choose a file."
+            : msg || "Copy an image first, or use /attach to choose a file.",
+        );
+      }
+      return;
+    }
+    if (k.ctrl && s === "e") {
+      const last = [...log]
+        .reverse()
+        .flatMap((l) => [...(l.steps || [])].reverse())
+        .find((s) => ["File changed", "Reading file"].includes(s.title));
+      void openEditor(
+        showFiles
+          ? touchedFiles[fileIdx]?.path
+          : files.at(-1)?.f || last?.detail,
+      ).catch((e) => add("Editor", advice(e)));
+      return;
+    }
+    if ((k.ctrl && (s === "o" || s === "O")) || s === "\x0f") {
+      toggleFiles((open) => !open);
+      return;
+    }
+    if (showFiles && !menu && !suggestions.length && !draft) {
+      if (k.escape || k.return) {
+        toggleFiles(false);
+        return;
+      }
+      if ((k.upArrow || k.downArrow) && touchedFiles.length) {
+        setFileIdx((i) =>
+          moveSelection(i, k.upArrow ? -1 : 1, touchedFiles.length),
+        );
+        return;
+      }
+    }
+    if ((k.tab && k.shift) || s === "\x1b[Z" || s === "\x1b[9;2u") {
+      changeMode((current) => cycle(agent, current));
+      return;
+    }
+    if (k.tab) return actions();
+    if (k.ctrl && s === "g") chooseAgent();
+    if (k.ctrl && s === "p") void submit("/model", true);
+  });
+  function chooseAgent() {
+    pick(
+      "Select agent",
+      agents.map(
+        (a) =>
+          (a === "free" ? "Custom Gateway · experimental" : a) +
+          (installed.includes(a) ? "" : "  ·  missing"),
+      ),
+      (_, i) => switchTo(agents[i]),
+    );
+  }
+  async function submit(raw, keep = false, queued = false) {
+    const access = queuedAccess(selectedAccess, queued);
+    const input = raw.trim();
+    if (menu || dialog) return;
+    if (busy) {
+      if (!input) return;
+      promptQueueRef.current = [...promptQueueRef.current, input];
+      setPromptQueue(promptQueueRef.current);
+      if (!keep) set("");
+      return;
+    }
+    if (!input || input === "/") {
+      set("");
+      return actions();
+    }
+    if (!keep) set("");
+    const cmd = input.split(/\s/)[0],
+      arg = input.slice(cmd.length).trim();
+    let finishChanges;
+    let stageEvents = [];
+    try {
+      if (cmd === "/copy") {
+        if (arg) return copy(arg);
+        return pick(
+          "Copy to clipboard",
+          ["Last answer", "Last question", "Entire chat"],
+          (_, i) => copy(["answer", "question", "all"][i]),
+        );
+      }
+      if (cmd === "/mouse") {
+        if (arg && !["scroll", "select"].includes(arg))
+          return add("Mouse", "Use /mouse scroll or /mouse select.");
+        db.mouseScroll = arg ? arg === "scroll" : db.mouseScroll === false;
+        save();
+        process.stdout.write(mouseMode(db.mouseScroll));
+        return add(
+          "Mouse",
+          db.mouseScroll
+            ? "Wheel scrolling enabled. Use /mouse select for drag selection."
+            : "Drag to highlight text. Use Cmd+C on macOS or Ctrl+Shift+C on Linux. PgUp/PgDn scroll.",
+        );
+      }
+      if (cmd === "/doctor") {
+        work("Checking CLIs and MCP");
+        return add("Doctor", await doctor());
+      }
+      if (cmd === "/mcp" && /^test(?:\s|$)/.test(arg)) {
+        if (!arg.slice(5).trim()) return set("/mcp test ");
+        work("Checking MCP");
+        return add("MCP", await testMcp(arg.slice(5).trim()));
+      }
+      if (cmd === "/update") {
+        work("Checking release");
+        return add("Update", await updateInstall(arg, ask));
+      }
+      if (cmd === "/editor") {
+        const choices = [
+          "auto",
+          "system",
+          "code",
+          "cursor",
+          "zed",
+          "idea",
+          "webstorm",
+          "xcode",
+        ];
+        const apply = (name) => {
+          if (!choices.includes(name)) return add("Editor", choices.join(", "));
+          if (name === "auto") {
+            delete db.editor;
+            delete process.env.TRIA_IDE;
+          } else process.env.TRIA_IDE = db.editor = name;
+          save();
+          add("Editor", name + " · Ctrl+E opens the selected file");
+        };
+        return arg ? apply(arg) : pick("Open files with", choices, apply);
+      }
+      if (cmd === "/open") {
+        if (!arg) return set("/open ");
+        await openEditor(arg);
+        return;
+      }
+      if (cmd === "/changes") {
+        const groups = session.changes || [];
+        return add(
+          "Session changes",
+          groups.length
+            ? groups
+                .map(
+                  (g) =>
+                    new Date(g.at).toLocaleString() +
+                    "  " +
+                    g.task +
+                    "\n" +
+                    g.files.join("\n"),
+                )
+                .join("\n\n")
+            : "No recorded changes.",
+        );
+      }
+      if (cmd === "/undo") {
+        if (access === "plan")
+          throw Error("Leave Plan mode before restoring files.");
+        return add("Undo", await undo(session, ask));
+      }
+      if (cmd === "/rename") {
+        if (!session.turns.length)
+          return add("History", "Send a message before naming this chat.");
+        if (!arg) return set("/rename ");
+        session.name = arg.slice(0, 100);
+        save();
+        return add("Chat renamed", session.name);
+      }
+      if (cmd === "/export") {
+        if (access === "plan") throw Error("Leave Plan mode before exporting.");
+        const file = arg || "tria-chat-" + Date.now() + ".md";
+        fs.writeFileSync(
+          file,
+          "# " +
+            (session.name || "Tria chat") +
+            "\n\n" +
+            session.turns
+              .map(
+                (t) =>
+                  "## You\n\n" + t.q + "\n\n## " + info(t) + "\n\n" + t.text,
+              )
+              .join("\n\n"),
+          { flag: "wx", mode: 0o600 },
+        );
+        return add("Exported", path.resolve(file));
+      }
+      if (cmd === "/delete") {
+        if (
+          (await ask({
+            title: "Delete this local chat? Native threads remain.",
+            items: ["Cancel", "Delete chat"],
+          })) !== 1
+        )
+          return;
+        db.sessions = db.sessions.filter((s) => s !== session);
+        save();
+        session = { turns: [], notes: "" };
+        remember([]);
+        write([]);
+        trusted.current = "";
+        changeMode((current) => (current === "plan" ? "plan" : "manual"));
+        discard(files);
+        queue([]);
+        return add("Deleted", "Started a new chat.");
+      }
+      if (cmd === "/tools" || cmd === "/settings") {
+        const names = Object.keys(settingsCommands);
+        return pick(
+          "More tools",
+          names.map((k) => ("/" + k).padEnd(13) + settingsCommands[k]),
+          (_, i) => void submit("/" + names[i], true),
+        );
+      }
+      if (cmd === "/mode") {
+        const names = supported(agent);
+        const apply = (m) => {
+          if (!names.includes(m))
+            return add("Unavailable", agent + " supports " + names.join(", "));
+          if (m === "full")
+            return pick(
+              "Bypass native approvals for the next task, including its coding stage?",
+              ["Cancel", "Enable full access once"],
+              (_, i) => {
+                if (i) changeMode(m);
+              },
+            );
+          changeMode(m);
+          add("Mode", modes[m]);
+        };
+        if (arg) return apply(arg);
+        return pick(
+          agent + "   /   Permissions",
+          names.map((k) => (k === access ? "● " : "  ") + modes[k]),
+          (_, i) => apply(names[i]),
+        );
+      }
+      if (cmd === "/native") {
+        if (!["gemini", "agy"].includes(agent))
+          return add(
+            "Native questions",
+            "Codex and Claude requests appear here automatically.",
+          );
+        const model = db.choices[agent] || "";
+        const id =
+          session.native?.[
+            nativeKey(agent, model, "chat", access, "", currentEffort)
+          ]?.id;
+        if (!id)
+          return add(
+            "Native session",
+            "Send a chat message with this model first. No matching thread ID saved.",
+          );
+        if (access === "full")
+          return add(
+            "Mode",
+            "Select a restricted /mode before opening a native session.",
+          );
+        if (
+          (await ask({
+            title: "Open native CLI? Tria approval prompts do not apply there.",
+            items: ["Cancel", "Open native CLI"],
+          })) !== 1
+        )
+          return;
+        pending = {
+          agent,
+          id,
+          model,
+          flags: [
+            ...cliFlags(agent, access === "manual" ? "plan" : access, id),
+            ...(currentEffort ? ["--effort", currentEffort] : []),
+          ],
+        };
+        return app.exit();
+      }
+      if (cmd === "/sessions")
+        return add(
+          "This chat",
+          Object.entries(session.native || {})
+            .map(
+              ([key, v]) =>
+                JSON.parse(key)
+                  .map((x) => x || "default")
+                  .join(" / ") +
+                "  " +
+                v.id,
+            )
+            .join("\n") || "No native threads yet.",
+        );
+      if (cmd === "/detach") {
+        session.native = {};
+        save();
+        return add(
+          "Detached",
+          "Retained chat history. New native threads will start next turn.",
+        );
+      }
+      if (cmd === "/reject") {
+        delete session.pendingPlan;
+        save();
+        return add("Plan discarded", "No implementation started.");
+      }
+      if (cmd === "/checkpoint" || cmd === "/snapshot") {
+        work("Saving Git checkpoint");
+        const ref = await checkpoint();
+        return add(
+          "Tracked files saved",
+          ref + "\nTracked files only. Review with git diff " + ref,
+        );
+      }
+      if (cmd === "/tree") return add("Project · 4 levels", tree());
+      if (cmd === "/ignore") {
+        if (arg) exclude(arg);
+        return add(
+          "Excluded by Tria · native tools still have their own access",
+          policy().patterns.trim() || "Use /ignore private/ or /ignore *.log",
+        );
+      }
+      if (cmd === "/rtk")
+        return add(
+          "RTK · " + (rtk ? "installed" : "not detected"),
+          rtk ? await exec("rtk", ["gain"]) : "Run tria --rtk in your shell.",
+        );
+      if (cmd === "/auth") {
+        refreshProviders();
+        const names = Object.keys(providers);
+        const start = (a) => {
+          if (!Object.hasOwn(providers, a))
+            return add("Sign in", "Choose codex, claude, agy or gemini.");
+          const { label, pkg, guide } = providers[a];
+          if (installed.includes(a)) {
+            pending = a;
+            return app.exit();
+          }
+          if (!pkg)
+            return add(
+              label + " · install the official CLI",
+              guide +
+                "\nAfter installing, run /auth " +
+                a +
+                ". Exit the native CLI after signing in.",
+            );
+          return pick(
+            "Install " + pkg + " from npm for this user?",
+            ["Cancel", "Install and start official sign-in"],
+            (_, i) => {
+              if (i) {
+                pending = { install: a };
+                app.exit();
+              }
+            },
+          );
+        };
+        if (arg) return start(arg.toLowerCase());
+        return pick(
+          "Choose one · Google users exit the native CLI after login",
+          names.map(
+            (a) =>
+              providers[a].label +
+              "   ·   " +
+              (installed.includes(a)
+                ? "installed · sign in"
+                : providers[a].pkg
+                  ? "install & sign in"
+                  : "install guide"),
+          ),
+          (_, i) => start(names[i]),
+        );
+      }
+      if (cmd === "/exit") return app.exit();
+      if (cmd === "/help") return add("Commands", help);
+      if (cmd === "/agent") return chooseAgent();
+      if (cmd.startsWith("/") && agents.includes(cmd.slice(1)))
+        return switchTo(cmd.slice(1));
+      if (cmd === "/auto") {
+        setAuto(!auto);
+        return add(
+          "Auto routing",
+          "Audio → Google · other turns → selected installed agent. No silent retries.",
+        );
+      }
+      if (cmd === "/roles") return settings();
+      if (
+        cmd === "/workflows" ||
+        (cmd === "/workflow" && (!arg || arg === "new"))
+      ) {
+        try {
+          return await workflowMenu({
+            db,
+            ask,
+            agent,
+            save,
+            add,
+            set,
+            settings,
+            work,
+            start: arg === "new",
+          });
+        } catch (error) {
+          if (error.message.startsWith("Cancelled")) return;
+          throw error;
+        }
+      }
+      if (cmd === "/improve") return settings(true);
+      if (cmd === "/role") {
+        const [r, a, model, requested] = arg.split(/\s+/);
+        if (!roles.includes(r) || !installed.includes(a) || !model)
+          throw Error("Use /role plan codex MODEL_ID");
+        const id = model === "default" ? "" : model;
+        const effort = await selectEffort(
+          a,
+          id,
+          ask,
+          savedEffort(db, a, id),
+          requested,
+        );
+        db.roles[r] = { a, model: id, effort };
+        save();
+        return settings(r === "improve");
+      }
+      if (cmd === "/rules" || cmd === "/md") return docs();
+      if (cmd === "/mcp") return servers(arg);
+      if (cmd === "/skills") {
+        const names = skillNames;
+        if (!names.length)
+          return add(
+            "Skills",
+            "Add .tria/skills/name/SKILL.md to this project, then type /name.",
+          );
+        return pick(
+          "SKILLS",
+          names.map((n) => "/" + n),
+          (_, i) => set("/" + names[i] + " "),
+        );
+      }
+      if (cmd === "/themes" || cmd === "/theme") {
+        const apply = (name) => {
+          db.theme = name;
+          [purple, mint] = themes[name];
+          paint(name);
+          save();
+        };
+        return pick(
+          "COLOR THEME",
+          Object.keys(themes).map((n) => n + (n === theme ? "   ●" : "")),
+          (_, i) => apply(Object.keys(themes)[i]),
+        );
+      }
+      if (cmd === "/attach" && !arg) return pickFile();
+      if (cmd === "/effort")
+        return await chooseModel(
+          db.choices[agent] || "default",
+          arg.toLowerCase(),
+          true,
+        );
+      if (cmd === "/models" || cmd === "/model") {
+        if (arg) return chooseModel(arg);
+        work("Reading models");
+        let ids = [];
+        try {
+          ids = await models(agent);
+        } catch (e) {
+          add("Model discovery", e.message.slice(0, 240));
+        }
+        return pick(
+          agent +
+            "  ·  defaults, recent IDs & " +
+            (["gemini", "claude", "free"].includes(agent)
+              ? "configured models and aliases"
+              : "CLI models"),
+          [
+            ...new Set(["default", ...(db.recent[agent] || []), ...ids]),
+            "Enter custom ID…",
+          ],
+          (v) => (v.endsWith("…") ? set("/model ") : chooseModel(v)),
+        );
+      }
+      if (
+        cmd === "/attach" ||
+        /^(['"]?)(\/|~\/|\.\.?\/).+\.(png|jpe?g|gif|webp|mp3|wav|m4a|aac|flac|ogg)['"]?$/i.test(
+          input,
+        )
+      ) {
+        if (files.length >= 4)
+          throw Error("Four attachments per turn maximum.");
+        return queue([...files, attach(cmd === "/attach" ? arg : input)]);
+      }
+
+      if (cmd === "/clear" && arg === "files") {
+        discard(files);
+        return queue([]);
+      }
+      if (cmd === "/new" || cmd === "/clear") {
+        set("");
+        setAuto(false);
+        stream("");
+        setScrollOffset(0);
+        if (cmd === "/clear") {
+          resetScreen((v) => v + 1);
+          write([]);
+        }
+
+        changeMode((current) => (current === "plan" ? "plan" : "manual"));
+        session = { turns: [], notes: "" };
+        remember([]);
+        trusted.current = "";
+        discard(files);
+        queue([]);
+        return add("Fresh chat", "Earlier chats remain in /resume.");
+      }
+      if (cmd === "/resume" || cmd === "/search") {
+        if (cmd === "/search" && !arg) return set("/search ");
+        const matches = db.sessions.filter(
+          (s) =>
+            !arg ||
+            [s.name, ...s.turns.flatMap((t) => [t.q, t.text])].some((x) =>
+              x?.toLowerCase().includes(arg.toLowerCase()),
+            ),
+        );
+        if (!matches.length) return add("History", "No matching saved chats.");
+        return pick(
+          "Project history",
+          matches.map(
+            (s) => s.name || s.turns[0]?.q.slice(0, 55) || "Untitled",
+          ),
+          (_, i) => {
+            session = matches[i];
+            write([]);
+            remember(historyOf(session));
+            trusted.current = "";
+            changeMode((current) => (current === "plan" ? "plan" : "manual"));
+            setAuto(false);
+            if (
+              session.agent &&
+              session.agent !== "free" &&
+              installed.includes(session.agent)
+            ) {
+              db.lastAgent = session.agent;
+              save();
+              setAgent(session.agent);
+            }
+            discard(files);
+            queue([]);
+            let previous;
+            for (const t of session.turns) {
+              if (
+                !previous ||
+                t.q !== previous.q ||
+                (!["code", "review"].includes(t.role) &&
+                  previous.role !== "improve")
+              )
+                add("You", t.q);
+              previous = t;
+              add(
+                (t.workflowStep ? t.workflowStep + " · " : "") + info(t),
+                t.text,
+                true,
+                t.steps,
+                t.steps?.length ? t.steps.length + " actions" : "",
+              );
+            }
+          },
+        );
+      }
+      if (cmd === "/context") {
+        if (arg) {
+          session.notes = arg === "clear" ? "" : arg;
+          save();
+        }
+        return add(
+          "Shared notes",
+          session.notes || "No notes. Use /context followed by instructions.",
+        );
+      }
+      if (cmd === "/usage") {
+        const lines = [usageLine(db.sessions, size.cols)];
+        if (installed.includes(agent)) {
+          work("Checking limits · " + agent);
+          try {
+            lines.push("", agent + " limits:", safe(await limits(agent)));
+          } catch (e) {
+            lines.push("", agent + " limits: " + safe(e.message.slice(0, 180)));
+          } finally {
+            work("");
+          }
+        }
+        return add("Usage", lines.join("\n"));
+      }
+      if (cmd === "/files") {
+        toggleFiles((open) => !open);
+        return;
+      }
+      if (cmd === "/diff") {
+        work("Reading Git");
+        const { blocked } = policy();
+        const names = (
+          await exec("git", [
+            "diff",
+            "--relative",
+            "--no-ext-diff",
+            "--name-only",
+            "-z",
+            "HEAD",
+          ])
+        )
+          .split("\0")
+          .filter((n) => n && !blocked(n));
+        return add(
+          "Tracked changes",
+          names.length
+            ? await exec("git", [
+                "--literal-pathspecs",
+                "diff",
+                "--relative",
+                "--no-ext-diff",
+                "--no-renames",
+                "HEAD",
+                "--",
+                ...names,
+              ])
+            : "No visible changes.",
+        );
+      }
+      const named =
+        cmd === "/skill"
+          ? arg.split(/\s/)[0]
+          : cmd.startsWith("/")
+            ? cmd.slice(1)
+            : "";
+      let skill = "",
+        q = ["/plan", "/team", "/workflow"].includes(cmd) ? arg : input;
+      const custom =
+        cmd.startsWith("/") &&
+        cmd !== "/skill" &&
+        Object.hasOwn(db.flows, named);
+      if (custom) q = arg || "Run the saved workflow on the current project.";
+      const approving = cmd === "/approve";
+      const planning = !approving && (cmd === "/plan" || access === "plan");
+      if (approving) {
+        if (!session.pendingPlan) throw Error("No saved plan in this chat.");
+        if (access === "plan")
+          throw Error("Choose an implementation /mode first, then /approve.");
+        q = session.pendingPlan.q;
+        add("Pending plan", session.pendingPlan.text);
+      }
+      if (
+        !custom &&
+        named &&
+        !["/team", "/workflow", "/plan", "/approve"].includes(cmd)
+      ) {
+        const f = skills().get(named);
+        if (!f) throw Error("Unknown command. Type / to explore.");
+        const task = cmd === "/skill" ? arg.slice(named.length).trim() : arg;
+        skill =
+          "Skill file " +
+          f +
+          "\n" +
+          readDoc(f).replaceAll("$ARGUMENTS", () => task);
+        q = task || "Apply the " + named + " skill.";
+      }
+      if (cmd === "/plan" && !arg) return set("/plan ");
+      if (cmd === "/team" && !arg) return set("/workflow ");
+      const team = cmd === "/workflow" || cmd === "/team";
+      const audio = files.some((x) => x.type.startsWith("audio"));
+      const target =
+        auto && audio
+          ? ["agy", "gemini"].find((a) => installed.includes(a))
+          : agent;
+      if (!target) throw Error("Audio requires a Google CLI.");
+      let steps = custom
+        ? prepareFlow(named, db.flows[named], q)
+        : stages(db, target, team || planning || approving);
+      if (custom && planning && steps.some((s) => s.role === "code")) {
+        const firstWrite = steps.findIndex((s) => s.role === "code");
+        if (!firstWrite)
+          throw Error(
+            "This workflow starts with edits. Leave Plan mode to run it.",
+          );
+        steps = steps.slice(0, firstWrite);
+        add(
+          "Plan mode",
+          "Running only the read-only steps before the first edit.",
+        );
+      }
+      if (!custom && planning)
+        steps = steps.filter((s) => s.role === "plan" || s.role === "improve");
+      if (approving)
+        steps = steps.filter((s) => s.role === "code" || s.role === "review");
+      if (approving) {
+        const route = steps
+          .map((s) => s.role + " · " + s.a + " / " + (s.model || "default"))
+          .join(" → ");
+        if (
+          (await ask({
+            title: "Run saved plan? " + route + " · " + access,
+            items: ["Cancel", "Approve implementation"],
+          })) !== 1
+        )
+          return;
+      }
+      if (steps.some((s) => !installed.includes(s.a)))
+        throw Error(
+          "A selected agent is unavailable. Check /workflow or /agent.",
+        );
+      if (
+        audio &&
+        steps.some(
+          (s) => s.role !== "improve" && !["agy", "gemini"].includes(s.a),
+        )
+      )
+        throw Error("Audio requires compatible Google stages.");
+      if (steps.some((s) => s.a === "free") && agent !== "free")
+        throw Error(
+          "Select /free explicitly before using a Custom Gateway role.",
+        );
+      const route = steps.some((s) => ["claude", "free"].includes(s.a))
+        ? claudeRoute()
+        : "";
+      if (route && trusted.current !== route) {
+        const choice = await ask({
+          title:
+            "Claude Code · " +
+            route +
+            "\nSend this project context and attachments through your configured gateway?",
+          items: ["Cancel", "Use gateway for this chat"],
+        });
+        if (choice !== 1) {
+          set(input);
+          return;
+        }
+        trusted.current = route;
+      }
+      const guard = policy();
+      for (const item of files) guard.assert(item.f);
+      const shared = fs.existsSync("TRIA.md") ? readDoc("TRIA.md", 24000) : "";
+      controller = new AbortController();
+      controller.permission = planning ? "plan" : access;
+      if (access === "full") changeMode("manual");
+      if (approving) {
+        const missing = session.pendingPlan.files?.filter(
+          (f) => !files.some((x) => path.basename(x.f) === f),
+        );
+        if (missing?.length)
+          throw Error("Reattach files before approval: " + missing.join(", "));
+      }
+      const next =
+        sentHistory.at(-1) === input
+          ? sentHistory
+          : [...sentHistory, input].slice(-100);
+      remember(next);
+      session.inputs = next;
+      add(
+        "You",
+        input,
+        false,
+        undefined,
+        "",
+        files.map((item) => item.f),
+      );
+      setLiveSteps([]);
+      let turnStartedAt = Date.now();
+      setStartedAt(turnStartedAt);
+      if (steps.some((s) => ["chat", "code"].includes(s.role)))
+        finishChanges = beginChanges(session, input);
+      const completed = await runWorkflow({
+        q,
+        files,
+        session,
+        steps,
+        signal: controller.signal,
+        mode: db.improve,
+        access,
+        ask,
+        approved: approving ? session.pendingPlan.text : undefined,
+        async checkpoint(hasCode) {
+          stream("");
+          if (!hasCode) {
+            add(
+              "Plan saved",
+              "Use /approve to implement or /reject to discard.",
+            );
+            return "hold";
+          }
+          const coder = steps.find((s) => s.role === "code");
+          const i = await ask({
+            title:
+              "Implement with " +
+              coder.a +
+              " / " +
+              (coder.model || "default") +
+              effortLabel(coder.effort) +
+              " · " +
+              access +
+              "?",
+            items: ["Save for later", "Approve and continue", "Reject plan"],
+          });
+          if (i === 2) {
+            delete session.pendingPlan;
+            save();
+            add("Rejected", "No implementation started.");
+          }
+          if (i === 0) add("Plan saved", "Use /approve when ready.");
+          return i === 1 ? "approve" : "hold";
+        },
+        work(label) {
+          work(label);
+          if (label) {
+            turnStartedAt = Date.now();
+            setStartedAt(turnStartedAt);
+          }
+        },
+        stream,
+        shared,
+        skill,
+        rtk,
+        guard,
+        onNotice: add,
+        async authorize(provider, host) {
+          if (trusted.current === host) return true;
+          const answer = await ask({
+            title:
+              "Send project context to " + host + " through " + provider + "?",
+            items: ["Cancel", "Use gateway for this chat"],
+          });
+          if (answer !== 1) return false;
+          trusted.current = host;
+          return true;
+        },
+        onStep(step, replace, index) {
+          stream("");
+          if (step.approved) add("Applied", "", false, [step]);
+          else {
+            if (replace && stageEvents.length)
+              stageEvents[index ?? stageEvents.length - 1] = step;
+            else stageEvents.push(step);
+            setLiveSteps([...stageEvents]);
+          }
+          if (step.lines && showFiles) void refreshTouched();
+        },
+        onTurn(turn) {
+          stageEvents = [];
+          stream("");
+          if (
+            !turn.workflowStep &&
+            turn.role === "code" &&
+            (access !== "manual" || turn.steps?.some((s) => s.approved))
+          )
+            delete session.pendingPlan;
+          db.lastAgent = agent;
+          session.agent = agent;
+          // Keep local diff contents out of the saved session.
+          session.turns.push({
+            ...turn,
+            steps: turn.steps
+              ?.filter((s) => !["Thinking", "Progress"].includes(s.title))
+              .map(({ title, detail }) => ({ title, detail })),
+          });
+          db.sessions = [session, ...db.sessions.filter((s) => s !== session)];
+          save();
+          void refreshTouched();
+          const secs = Math.max(
+            1,
+            Math.floor((Date.now() - turnStartedAt) / 1000),
+          );
+          const list = Array.isArray(turn.steps) ? turn.steps : [];
+          const reads = list.filter((x) => /^Reading\b/i.test(x.title)).length;
+          const edits = new Set(
+            list
+              .filter((x) => ["File changed", "File removed"].includes(x.title))
+              .map((x) => x.detail),
+          ).size;
+          const runs = list.filter((x) => /^Running\b/i.test(x.title)).length;
+          const parts = [`${secs}s`];
+          if (reads) parts.push(`read ${reads} file${reads === 1 ? "" : "s"}`);
+          if (edits)
+            parts.push(`edited ${edits} file${edits === 1 ? "" : "s"}`);
+          if (runs) parts.push(`ran ${runs} command${runs === 1 ? "" : "s"}`);
+          const summary = parts.join("   ·   ");
+          add(
+            (turn.workflowStep
+              ? turn.workflowStep + "  ·  "
+              : turn.role === "chat"
+                ? ""
+                : turn.role.toUpperCase() + "  ·  ") + info(turn),
+            turn.text,
+            true,
+            list.filter((step) => !step.approved),
+            summary,
+          );
+          setLiveSteps([]);
+        },
+        preview() {
+          return new Promise((resolve) => {
+            work("");
+            stream("");
+            index(0);
+            show({
+              title: "Send improved request?",
+              items: ["Use improvement", "Use original", "Cancel"],
+              choose: (_, i) => resolve(i),
+              cancel: () => resolve(2),
+            });
+          });
+        },
+      });
+      if (!completed) {
+        if (!steps.some((s) => s.role === "plan")) set(input);
+        return;
+      }
+      // Keep pasted attachment links valid until the session exits.
+      queue([]);
+    } catch (e) {
+      if (
+        controller &&
+        !controller.signal.aborted &&
+        !input.startsWith("/team ") &&
+        !session.pendingPlan
+      )
+        set(input);
+      const msg = advice(e);
+      add(
+        "Request failed",
+        msg.includes("headless mode cannot prompt for")
+          ? "This Antigravity version cannot request approval. Update agy and check agy acp --help."
+          : msg,
+        false,
+        stageEvents,
+        stageEvents.length ? stageEvents.length + " events" : "",
+      );
+    } finally {
+      if (finishChanges) {
+        try {
+          finishChanges();
+          save();
+        } catch (e) {
+          add("Change tracking", advice(e));
+        }
+      }
+      const wasAborted = controller?.signal.aborted;
+      work("");
+      stream("");
+      setLiveSteps([]);
+      setStartedAt(0);
+      controller = null;
+      void refreshTouched();
+      if (wasAborted) {
+        promptQueueRef.current = [];
+        setPromptQueue([]);
+      } else if (promptQueueRef.current.length > 0) {
+        const [next, ...rest] = promptQueueRef.current;
+        promptQueueRef.current = rest;
+        setPromptQueue(rest);
+        setTimeout(() => void submitRef.current(next, false, true), 0);
+      }
+    }
+  }
+  const start = Math.max(0, idx - 5);
+  const [selection, selectCommand] = useState(0);
+  const suggestions = matchesFor(draft);
+  const active = selection % suggestions.length || 0;
+  const page = Math.min(6, Math.max(2, size.rows - 13));
+  const first = Math.max(0, Math.min(active - 2, suggestions.length - page));
+  const skillColor = theme === "Light" ? "#9a6700" : "#f5b971";
+  const loadedModelsLabel = installed.length
+    ? installed
+        .map((a) => a + ": " + (db.choices[a] || "default"))
+        .join("  ·  ")
+    : "no CLIs";
+  const welcomeModels =
+    loadedModelsLabel +
+    (skillNames.length ? "  ·  " + skillNames.length + " skills" : "");
+  const chromeRows =
+    4 +
+    files.length +
+    (busy ? 1 : 0) +
+    (promptQueue.length ? 1 : 0) +
+    (menu ? Math.min(9, menu.items.length) + 2 : 0) +
+    (!dialog && !menu && suggestions.length
+      ? Math.min(page, suggestions.length) + 1
+      : 0) +
+    (dialog ? 6 : 0);
+  const viewRows = Math.max(4, size.rows - chromeRows);
+  const paneWidth = showFiles
+    ? Math.min(48, Math.max(28, Math.floor(size.cols * 0.38)))
+    : 0;
+  const transcriptLines = useMemo(
+    () =>
+      transcript({
+        log,
+        live: dialog
+          ? ""
+          : startedAt &&
+              busy &&
+              !liveSteps.length &&
+              (!live || live === "Working…")
+            ? "Thinking…"
+            : live,
+        steps: dialog ? [] : liveSteps,
+        expanded,
+        width: size.cols - paneWidth,
+        accent: purple,
+        safe,
+        format,
+        models: welcomeModels,
+        busy,
+        theme,
+      }),
+    [
+      log,
+      live,
+      liveSteps,
+      startedAt,
+      expanded,
+      dialog,
+      size.cols,
+      paneWidth,
+      theme,
+      welcomeModels,
+      busy,
+    ],
+  );
+  const maxScroll = Math.max(0, transcriptLines.length - viewRows);
+  const clampedScroll = Math.min(scrollOffset, maxScroll);
+  const endIdx = Math.max(0, transcriptLines.length - clampedScroll);
+  const startIdx = Math.max(0, endIdx - viewRows);
+  const visibleLines = transcriptLines.slice(startIdx, endIdx);
+  const divider = "─".repeat(Math.max(10, size.cols - 2));
+  const welcome =
+    log.length === 1 && log[0].id === 0 && !busy && !clampedScroll;
+  return (
+    <Box flexDirection="column" height={size.rows} width={size.cols}>
+      <Box flexDirection="row" flexGrow={1} overflow="hidden" key={screen}>
+        <Box flexDirection="column" flexGrow={1} overflow="hidden">
+          {welcome ? (
+            <Message
+              entry={log[0]}
+              accent={purple}
+              safe={safe}
+              models={welcomeModels}
+            />
+          ) : (
+            visibleLines.map((line, i) => (
+              <Text key={startIdx + i} wrap="truncate">
+                {line || " "}
+              </Text>
+            ))
+          )}
+        </Box>
+        {showFiles && (
+          <FilesPane
+            files={touchedFiles}
+            index={fileIdx}
+            accent={purple}
+            width={paneWidth}
+            height={viewRows}
+            safe={safe}
+          />
+        )}
+      </Box>
+      <Box flexDirection="column" flexShrink={0}>
+        <Box paddingX={1}>
+          <Text dimColor>{divider}</Text>
+        </Box>
+        <Box flexDirection="column" paddingX={1}>
+          {files.map((x, i) => (
+            <Text key={i} color="yellow">
+              ＋ {fileLink(x.f, safe(path.basename(x.f)))} · {x.type}
+              {i === files.length - 1 && (
+                <Text dimColor> (/clear files to remove)</Text>
+              )}
+            </Text>
+          ))}
+          {dialog ? (
+            <Dialog key={dialog.key} request={dialog} color={mint} />
+          ) : menu ? (
+            <>
+              <Text bold>{menu.title}</Text>
+              {menu.items.slice(start, start + 9).map((m, i) => (
+                <Text
+                  key={i}
+                  backgroundColor={start + i === idx ? mint : undefined}
+                  color={start + i === idx ? "#10111b" : undefined}
+                >
+                  {start + i === idx ? "› " : "  "}
+                  {safe(m).padEnd(42)}{" "}
+                </Text>
+              ))}
+            </>
+          ) : (
+            <>
+              {busy && (
+                <Text color={mint} wrap="truncate">
+                  {"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[tick % 10]}{" "}
+                  {startedAt
+                    ? live && !["Working…", "Thinking…"].includes(live)
+                      ? "Responding"
+                      : "Working"
+                    : safe(busy)}
+                  {startedAt
+                    ? " (" +
+                      Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) +
+                      "s)"
+                    : ""}
+                  {startedAt
+                    ? expanded
+                      ? " · Ctrl+T collapse"
+                      : " · Ctrl+T previous actions"
+                    : ""}
+                  {" · Esc to stop · Enter queues"}
+                </Text>
+              )}
+              {promptQueue.length > 0 && (
+                <Text color="yellow" wrap="truncate">
+                  ◷ Queued ({promptQueue.length}):{" "}
+                  {safe(promptQueue[0].slice(0, 60))}
+                </Text>
+              )}
+              <Box>
+                <Text color={purple} bold>
+                  ❯{" "}
+                </Text>
+                <TextInput
+                  value={draft}
+                  history={sentHistory}
+                  browsingCommands={suggestions.length > 0}
+                  onChange={(v) => {
+                    selectCommand(0);
+                    set(v);
+                  }}
+                  onSubmit={(line) => {
+                    const matches = matchesFor(line);
+                    const choice = matches[line === draft ? active : 0];
+                    selectCommand(0);
+                    if (choice && loadedSkills.has(choice)) {
+                      set("/" + choice + " ");
+                      return;
+                    }
+                    return submit(choice ? "/" + choice : line);
+                  }}
+                  placeholder={
+                    busy
+                      ? "Type to queue next message…"
+                      : "Ask anything… (/ for commands)"
+                  }
+                />
+              </Box>
+            </>
+          )}
+        </Box>
+        <Box paddingX={1}>
+          <Text dimColor>{divider}</Text>
+        </Box>
+        {!dialog &&
+          !menu &&
+          suggestions.slice(first, first + page).map((name, i) => {
+            const isSkill = loadedSkills.has(name);
+            const selected = first + i === active;
+            return (
+              <Text
+                key={name}
+                wrap="truncate"
+                backgroundColor={
+                  selected ? (isSkill ? skillColor : mint) : undefined
+                }
+                color={selected ? "#10111b" : isSkill ? skillColor : undefined}
+              >
+                {selected ? "› " : "  "}
+                {("/" + name).padEnd(16)}
+                {isSkill
+                  ? "skill"
+                  : flowNames.includes(name)
+                    ? "workflow · " + db.flows[name].length + " steps"
+                    : commands[name]}
+              </Text>
+            );
+          })}
+        {(menu || (suggestions.length > 0 && !busy && !dialog)) && (
+          <Text dimColor>
+            {" "}
+            ↑↓ move Enter select Esc dismiss
+            {!menu ? "   " + (active + 1) + "/" + suggestions.length : ""}
+          </Text>
+        )}
+      </Box>
+      <Status
+        label={safe(
+          info({
+            a: agent,
+            model: db.choices[agent] || "default",
+            effort: currentEffort,
+          }),
+        )}
+        mode={
+          busy && controller?.permission
+            ? controller.permission
+            : selectedAccess
+        }
+        improve={db.improve}
+        sessions={db.sessions}
+        accent={purple}
+        scroll={clampedScroll}
+        touched={touchedFiles.length}
+        filesOpen={showFiles}
+      />
+    </Box>
+  );
+}
+if (process.argv[2] === "--rtk")
+  execFileSync(
+    "sh",
+    [fileURLToPath(new URL("../../setup-rtk.sh", import.meta.url))],
+    { stdio: "inherit" },
+  );
+else if (process.argv[2] === "--doctor") console.log(safe(await doctor()));
+else if (process.argv[2] === "--version") console.log("0.8.0-beta.2");
+else if (process.argv[2] === "--help") console.log(help);
+else if (process.argv[2] === "--usage") {
+  for (const a of installed)
+    try {
+      console.log(a, safe(await limits(a)));
+    } catch (e) {
+      console.log(a, "Unavailable:", safe(e.message.slice(0, 180)));
+    }
+  if (!installed.length) console.log("No supported CLIs on PATH.");
+} else if (!process.stdin.isTTY)
+  console.error("Run tria in an interactive terminal.");
+else {
+  const enterShell = () =>
+    process.stdout.write(
+      "\x1b[?1049h" + mouseMode(db.mouseScroll !== false) + "\x1b[2J\x1b[H",
+    );
+  const leaveShell = () =>
+    process.stdout.write("\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l");
+  process.on("exit", leaveShell);
+  do {
+    pending = null;
+    enterShell();
+    try {
+      await render(<App />, { exitOnCtrlC: false }).waitUntilExit();
+    } finally {
+      leaveShell();
+    }
+    if (pending)
+      try {
+        if (typeof pending === "string" || pending.install) {
+          const a = pending.install || pending;
+          if (pending.install) {
+            installProvider(a);
+            refreshProviders();
+            if (!installed.includes(a))
+              throw Error("CLI not detected after installation.");
+          }
+          authenticate(a);
+          db.lastAgent = a;
+          save();
+          activated = a;
+        } else openGoogle(pending);
+      } catch (e) {
+        console.error(e.message);
+      }
+  } while (pending);
+}
