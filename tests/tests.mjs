@@ -236,7 +236,7 @@ import { slashMatches, moveSelection } from "../src/core/controls.mjs";
 import { commands, settingsCommands } from "../src/core/tools.mjs";
 test("slash picker opens immediately, filters, wraps, and excludes settings", () => {
   const names = slashMatches("/", commands);
-  assert.equal(names.length, 8);
+  assert.ok(names.includes("tasks"));
   assert.ok(names.includes("attach"));
   assert.ok(!names.includes("skills"));
   assert.ok(names.includes("workflow"));

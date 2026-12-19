@@ -19,7 +19,7 @@ export function advice(error) {
             : "";
   return [msg, hint].filter(Boolean).join("\n");
 }
-export async function doctor() {
+export async function doctor(signal) {
   const rows = [
     "Node " +
       process.version +
@@ -37,7 +37,9 @@ export async function doctor() {
         return;
       }
       const check = async (args) => {
+        signal?.throwIfAborted();
         const { stdout, stderr } = await promisify(execFile)(a, args, {
+          signal,
           timeout: 10000,
           env: envFor(a),
           maxBuffer: 500000,
@@ -87,12 +89,15 @@ export async function doctor() {
       );
     }),
   );
-  rows.push("Custom Gateway (experimental) · " + (gatewayConfigured() ? "configured" : "off"));
+  rows.push(
+    "Custom Gateway (experimental) · " +
+      (gatewayConfigured() ? "configured" : "off"),
+  );
   return rows.join("\n");
 }
 
 // Probe only an explicitly supplied HTTP endpoint. Never invoke its tools.
-export async function testMcp(url) {
+export async function testMcp(url, signal) {
   mcpArgs("codex", "add", "probe", url);
   const headers = {
     "Content-Type": "application/json",
@@ -106,7 +111,9 @@ export async function testMcp(url) {
       method: "POST",
       headers,
       redirect: "error",
-      signal: AbortSignal.timeout(10000),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
+        : AbortSignal.timeout(10000),
       body: JSON.stringify(request),
     });
     if (!response.ok)
@@ -142,8 +149,7 @@ export async function testMcp(url) {
             continue;
           }
           if (!event || typeof event !== "object") continue;
-          if (event.id === request.id && "result" in event)
-            return event.result;
+          if (event.id === request.id && "result" in event) return event.result;
           if (event.id === request.id && event.error)
             throw Error("MCP rejected " + method);
         }

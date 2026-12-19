@@ -17,7 +17,9 @@ export const commands = {
   effort: "Set reasoning effort for the selected model",
   workflow: "Build, manage or run workflows",
   usage: "Check tokens and limits",
-  tasks: "View running task and queue",
+  tasks: "Running tasks and queue · Ctrl+K",
+  stop: "Stop current turn and pause queue",
+  next: "Stop current turn and start next",
   queue: "Manage or remove queued prompts",
   copy: "Copy last question, answer or entire chat",
   mouse: "Toggle drag selection and wheel scrolling",
@@ -145,9 +147,10 @@ export function redact(text) {
       "[hidden]",
     );
 }
-export async function mcp(a, args) {
+export async function mcp(a, args, signal) {
   const cmd = a === "free" ? "claude" : a;
   const { stdout, stderr } = await promisify(execFile)(cmd, args, {
+    signal,
     timeout: 25000,
     env: envFor(a),
   });

@@ -20,14 +20,22 @@ export async function permissionReply(
   };
   if (!once || !ask)
     return fail("No interactive approval available for " + toolLabel + ".");
-  if (mode === "plan" && !["read", "search", "fetch"].includes(tool.kind))
-    return fail(
-      "Blocked in plan mode (read-only): " +
-        toolLabel +
-        " (" +
-        (tool.kind || "tool") +
-        "). Switch mode with Shift+Tab or use a code step.",
-    );
+  if (mode === "plan" && !["read", "search", "fetch"].includes(tool.kind)) {
+    const command =
+      tool.rawInput?.CommandLine ?? tool.rawInput?.command ?? tool.title;
+    // ACP labels file enumeration as execute. Still require an explicit one-time grant.
+    const listing =
+      typeof command === "string" &&
+      /^rg --files(?: --hidden)?(?: -g '![a-zA-Z0-9_.*?/-]+')*(?: \.)?$/.test(
+        command,
+      );
+    if (tool.kind !== "execute" || !(listing || command === "pwd"))
+      return fail(
+        "Read-only step blocked " +
+          toolLabel +
+          ". Use a file search or read tool.",
+      );
+  }
   const rawDetails = JSON.stringify(
     { action: tool.title, locations: tool.locations, input: tool.rawInput },
     null,
@@ -35,12 +43,14 @@ export async function permissionReply(
   );
   if (!tool.title && !tool.rawInput)
     return fail("Antigravity sent an empty permission request.");
-  const details =
-    rawDetails.length > 12000
-      ? rawDetails.slice(0, 12000) + "\n… (truncated)"
-      : rawDetails;
+  if (rawDetails.length > 12000)
+    return fail("Request too large to review. Ask for a smaller operation.");
+  const details = rawDetails;
   const choice = await ask({
-    title: "Antigravity · " + toolLabel,
+    title:
+      (mode === "plan" && !["read", "search", "fetch"].includes(tool.kind)
+        ? "Antigravity (plan mode) · "
+        : "Antigravity · ") + toolLabel,
     details,
     items: ["Deny", "Allow once"],
   });

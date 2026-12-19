@@ -4,6 +4,7 @@ export const primary = [
   "models",
   "workflow",
   "attach",
+  "tasks",
   "usage",
   "resume",
   "clear",
@@ -27,7 +28,8 @@ export function stopGroup(child) {
     } catch {}
   }, 1500);
   timer.unref();
-  child.once("exit", () => clearTimeout(timer));
+  // A child can exit while a command still holds its pipes open.
+  child.once("close", () => clearTimeout(timer));
 }
 
 export function slashMatches(line, commands, skillNames = []) {

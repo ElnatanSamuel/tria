@@ -1,5 +1,17 @@
 // Collapse only simple find listings. Never rewrite what is sent to a provider.
 export function commandPreview(command) {
+  const listing =
+    /^(rg --files(?: --hidden)?)((?: -g '![a-zA-Z0-9_.*?/-]+'){2,})( \.)?$/.exec(
+      command,
+    );
+  if (listing)
+    return (
+      listing[1] +
+      " [" +
+      (listing[2].split(" -g ").length - 1) +
+      " exclusions]" +
+      (listing[3] || "")
+    );
   const match =
     /^(find \. (?:-maxdepth \d+ )?)((?:-not -(?:path|name) '[\w./*?-]+' ){2,})(\| sort)?$/.exec(
       command + (command.endsWith("| sort") ? "" : " "),
@@ -33,6 +45,8 @@ export function approvalView({ title, details = "" }, full = false) {
     /[\x00-\x1f\x7f]/.test(command)
   )
     return { title, details };
+  if (title === "Antigravity (plan mode) · " + command)
+    title = "Antigravity · Read-only step · Run command?";
   if (title === "Antigravity · " + command)
     title = "Antigravity · Run command?";
   if (data.action === command) delete data.action;

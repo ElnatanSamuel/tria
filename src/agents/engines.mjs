@@ -21,9 +21,10 @@ export function refreshProviders() {
   installed.splice(0, installed.length, ...agents.filter((a) => detect(a)));
 }
 refreshProviders();
-export const exec = async (a, args, raw = false) => {
+export const exec = async (a, args, raw = false, signal) => {
   const output = (
     await promisify(execFile)(a, args, {
+      signal,
       env: envFor(a),
       timeout: 15000,
       maxBuffer: 2000000,
@@ -31,16 +32,17 @@ export const exec = async (a, args, raw = false) => {
   ).stdout;
   return raw ? output : output.trim();
 };
-export async function limits(a) {
+export async function limits(a, signal) {
   if (a === "free")
     return "Quota varies by upstream. See the Custom Gateway dashboard.";
-  if (a === "agy") return (await exec(a, ["-p", "/usage"])) || "No report";
+  if (a === "agy")
+    return (await exec(a, ["-p", "/usage"], false, signal)) || "No report";
   if (a !== "codex")
     return (
       "Account quota unavailable via this adapter. See native " +
       (a === "claude" ? "/usage or your model provider." : "/stats.")
     );
-  const r = await account("account/rateLimits/read");
+  const r = await account("account/rateLimits/read", signal);
   const groups = Object.values(r.rateLimitsByLimitId || {});
   if (!groups.length && r.rateLimits) groups.push(r.rateLimits);
   return (

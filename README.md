@@ -46,13 +46,15 @@ Tria cuts token usage out of the box across **all four agents** (Codex, Claude C
 | --- | --- |
 | `/` | Browse core commands (bare `/` omits saved workflows). Typing a prefix matches commands, auto-loaded skills (amber — inserts `/<skill> ` so you can add context), and saved workflows. |
 | `Shift+Tab` | Cycle supported permission modes (`mode: <current>` in footer), skipping Full Access. |
-| `Ctrl+V` / `/clear files` | Attach a clipboard image on macOS / remove attached images without clearing the chat. |
-| `Ctrl+O` / `/files` | Toggle the touched-files diff pane (remembered across restarts). |
+| `Ctrl+A` or `/attach` | Choose a file, paste an image, or remove one. Backspace on an empty draft removes the last attachment. ⌘V pastes text or file paths. Clipboard images require a terminal that forwards ⌘V or the Paste image menu. |
+| `Ctrl+O` / `/files` | Enable or disable the touched-files diff pane (stays open across restarts until disabled; `Shift+↑`/`↓` switches files). |
 | `Ctrl+T` | Expand tool activity and longer diffs. |
-| `/tasks` | View the running task, stop it, stop & start the next queued prompt, or open the queue manager. |
+| `Ctrl+K` or `/tasks` | See the current agent and its latest activity. Stop the agent or cancel an independent check such as `/usage`, `/doctor`, `/diff`, `/rtk`, `/mcp list` or `/mcp test`. Provider commands stop with their agent turn. |
+| `Esc` or `/stop` | Stop the current agent and pause the queue. Existing edits remain. |
+| `Ctrl+X` or `/next` | Stop the agent and start the next queued prompt. With a paused queue, use `/next` to resume. |
 | `/queue` | View, remove, clear, or immediately run queued prompts. Non-task tools & menus (`/tools`, `/themes`, `/copy`, `/mouse`, `/usage`, etc.) open immediately while busy without queueing. |
 | `/workflow` | Manage, build, or run multi-stage workflows (`plan → code → review`). Prompts to switch agent, retry, skip, or stop if a stage hits a rate/usage limit. |
-| `/mouse select` / `scroll` | Wheel scrolling is on by default inside the alternate-screen viewport; switch to `/mouse select` for plain drag selection (or hold `Option`/`Shift` and drag). |
+| `Ctrl+B` or `/mouse select` / `/mouse scroll` | Toggle native selection (default) and wheel scrolling. During questions, Ctrl+P/N scrolls chat and PgUp/Dn scrolls long details. |
 | `/usage` | Print inline token totals and available provider limits. |
 | `/copy` / `Ctrl+Y` | Copy the last reply, question, or full chat. |
 | `/tools` | Open More Tools (`mode`, `auth`, `improve`, `rtk`, `themes`, `rules`, `mcp`, `ignore`, `context`, `checkpoint`, `diff`, `files`, `sessions`, `detach`, `native`). |

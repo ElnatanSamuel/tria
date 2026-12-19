@@ -1,9 +1,10 @@
 import { envFor } from "./profiles.mjs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-export function account(method) {
+export function account(method, signal) {
   return new Promise((resolve, reject) => {
     const p = spawn("codex", ["app-server"], {
+      signal,
       env: envFor("codex"),
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -42,7 +43,11 @@ export function account(method) {
       method: "initialize",
       id: 1,
       params: {
-        clientInfo: { name: "tria_cli", title: "Tria", version: "0.8.0-beta.2" },
+        clientInfo: {
+          name: "tria_cli",
+          title: "Tria",
+          version: "0.8.0-beta.2",
+        },
       },
     });
   });

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { BackgroundTasks, commandRoute } from "../core/tasks.mjs";
+import { mcp, mcpArgs } from "../core/tools.mjs";
 import { selectEffort } from "./effort.mjs";
 import { effortLabel, savedEffort } from "../agents/effort.mjs";
 import { effortKey } from "../agents/effort.mjs";
@@ -167,7 +169,7 @@ function App() {
           : installed[0] || "codex"),
     ),
     [draft, set] = useState(""),
-    [files, queue] = useState([]),
+    [attachedFiles, queue] = useState([]),
     [menu, show] = useState(null),
     [idx, index] = useState(0),
     [busy, work] = useState(""),
@@ -177,10 +179,120 @@ function App() {
     [startedAt, setStartedAt] = useState(0),
     [tick, time] = useState(0),
     [auto, setAuto] = useState(false);
+  const files = attachedFiles;
   const [sentHistory, remember] = useState(() => historyOf(session));
   const [promptQueue, setPromptQueue] = useState([]);
   const promptQueueRef = React.useRef([]);
-  const advanceQueueRef = React.useRef(false);
+  const [background] = useState(() => new BackgroundTasks());
+  const [paused, pause] = useState(false);
+  useEffect(() => () => background.stopAll(), [background]);
+  function updateQueue(items) {
+    promptQueueRef.current = items;
+    setPromptQueue(items);
+    if (!items.length) pause(false);
+  }
+  useEffect(() => {
+    if (
+      busy ||
+      controller ||
+      menu ||
+      dialog ||
+      paused ||
+      !promptQueue.length ||
+      promptQueueRef.current !== promptQueue
+    )
+      return;
+    const [next, ...rest] = promptQueue;
+    updateQueue(rest);
+    void submitRef.current(next, true, true);
+  }, [busy, menu, dialog, paused, promptQueue]);
+  function stopTurn(advance = false, owner = controller) {
+    if (owner !== controller) return;
+    if (advance && !promptQueueRef.current.length)
+      return add("Queue", "No queued prompts.");
+    if (!owner) {
+      if (advance) pause(false);
+      else add("Tasks", "No agent running.");
+      return;
+    }
+    if (owner.signal.aborted) return;
+    owner.advance = advance;
+    owner.abort();
+  }
+  function queueMenu() {
+    const items = promptQueueRef.current;
+    if (!items.length) return add("Queue", "No queued prompts.");
+    pick(
+      "Queued prompts",
+      [...items.map((v, i) => i + 1 + ". " + v), "Clear all queued"],
+      (_, i) => {
+        if (items !== promptQueueRef.current) return;
+        if (i === items.length) return updateQueue([]);
+        const remaining = items.filter((_, n) => n !== i);
+        pick(
+          safe(items[i]).replace(/\s+/g, " ").slice(0, 60),
+          [
+            "Remove from queue",
+            controller ? "Stop current & run this next" : "Run now",
+          ],
+          (_, choice) => {
+            if (items !== promptQueueRef.current) return;
+            if (!choice) return updateQueue(remaining);
+            updateQueue([items[i], ...remaining]);
+            stopTurn(true);
+          },
+        );
+      },
+    );
+  }
+  function taskMenu() {
+    const owner = controller;
+    const choices = [];
+    const count = promptQueueRef.current.length;
+    if (count) choices.push(["Manage queue (" + count + ")", queueMenu]);
+    if (owner) {
+      if (count)
+        choices.push([
+          "Stop current & start next",
+          () => stopTurn(true, owner),
+        ]);
+      choices.push([
+        "Stop agent" + (count ? " & pause queue" : "") + " · " + owner.task,
+        () => stopTurn(false, owner),
+      ]);
+    } else if (count) choices.push(["Resume queue", () => pause(false)]);
+    for (const job of background.jobs.values()) {
+      choices.push([
+        "Stop #" +
+          job.id +
+          " · " +
+          job.label +
+          " · " +
+          Math.floor((Date.now() - job.started) / 1000) +
+          "s",
+        () => {
+          if (background.jobs.has(job.id)) {
+            job.stop();
+            add("Stopped", job.label);
+          }
+        },
+      ]);
+    }
+    if (!choices.length)
+      return add("Tasks", "No running tasks or queued prompts.");
+    const current = liveSteps.at(-1);
+    const status = owner
+      ? [busy, current?.title, current?.detail].filter(Boolean).join(" · ")
+      : "Background tasks";
+    pick(
+      "Tasks · " +
+        safe(status)
+          .replace(/\s+/g, " ")
+          .slice(0, Math.max(12, size.cols - 14)),
+      choices.map(([label]) => label.replace(/\s+/g, " ")),
+      (_, i) => choices[i][1](),
+    );
+  }
   const submitRef = React.useRef();
   submitRef.current = submit;
   const [showFiles, toggleFiles] = useState(Boolean(db.showFiles));
@@ -417,7 +529,7 @@ function App() {
       names.map(
         (k) => ("/" + k).padEnd(15) + (commands[k] || "Saved workflow"),
       ),
-      (_, i) => void submit("/" + names[i], true),
+      (_, i) => void submitRef.current("/" + names[i], true),
     );
   }
   function removeFile(i) {
@@ -535,16 +647,25 @@ function App() {
         return;
       }
       if (k.ctrl && s === "c") {
+        background.stopAll();
         controller?.abort();
         app.exit();
         return;
       }
-      if (k.ctrl && s === "b") return toggleMouse(db.mouseScroll === false);
+      if (k.ctrl && s === "b") return toggleMouse(!db.mouseScroll);
       const wheel = s.match(/^\x1b?\[<(64|65);\d+;\d+M$/);
       if (wheel) {
         scrollChat(wheel[1] === "64" ? 3 : -3);
         return;
       }
+      if (
+        k.ctrl &&
+        s === "x" &&
+        controller &&
+        promptQueueRef.current.length &&
+        !menu
+      )
+        return stopTurn(true);
       const modal = dialogs.current.length || dialog;
       const chatPage = modal && k.ctrl && (s === "p" || s === "n");
       if (chatPage || ((k.pageUp || k.pageDown) && !modal)) {
@@ -561,18 +682,6 @@ function App() {
       if (k.ctrl && s === "t") {
         setExpanded((v) => !v);
         setScrollOffset(0);
-        return;
-      }
-      if (busy) {
-        if (k.escape) {
-          controller?.abort();
-          return;
-        }
-        if (suggestions.length && (k.upArrow || k.downArrow)) {
-          selectCommand((i) =>
-            moveSelection(i, k.upArrow ? -1 : 1, suggestions.length),
-          );
-        }
         return;
       }
       if (menu) {
@@ -595,6 +704,12 @@ function App() {
         selectCommand((i) =>
           moveSelection(i, k.upArrow ? -1 : 1, suggestions.length),
         );
+        return;
+      }
+      if (k.ctrl && s === "k") return taskMenu();
+      if (busy || controller) {
+        if (k.escape) stopTurn();
+        if (k.tab) actions();
         return;
       }
       if (k.ctrl && s === "a") return attachments();
@@ -621,11 +736,11 @@ function App() {
         return;
       }
       if (showFiles && !menu && !suggestions.length && !draft) {
-        if (k.escape || k.return) {
-          toggleFiles(false);
-          return;
-        }
-        if ((k.upArrow || k.downArrow) && touchedFiles.length) {
+        if (
+          (k.ctrl || k.shift) &&
+          (k.upArrow || k.downArrow) &&
+          touchedFiles.length
+        ) {
           setFileIdx((i) =>
             moveSelection(i, k.upArrow ? -1 : 1, touchedFiles.length),
           );
@@ -655,128 +770,98 @@ function App() {
   async function submit(raw, keep = false, queued = false) {
     const access = queuedAccess(selectedAccess, queued);
     const input = raw.trim();
-    if (menu || dialog) return;
+    const files = queued ? [] : attachedFiles;
+    if ((menu && !keep) || dialog) return;
     if (!input || input === "/") {
       set("");
       return actions();
     }
     const cmd = input.split(/\s/)[0],
       arg = input.slice(cmd.length).trim();
-    const NON_TASK_CMDS = new Set([
-      "/tools",
-      "/settings",
-      "/themes",
-      "/theme",
-      "/copy",
-      "/mouse",
-      "/files",
-      "/usage",
-      "/help",
-      "/exit",
-      "/tasks",
-      "/queue",
-      "/clear",
-      "/context",
-      "/ignore",
-      "/diff",
-      "/changes",
-      "/sessions",
-      "/editor",
-      "/open",
-      "/search",
-      "/rename",
-      "/export",
-      "/workflow",
-      "/workflows",
-      "/agent",
-      "/models",
-      "/model",
-      "/effort",
-      "/mode",
-      "/rules",
-      "/md",
-      "/rtk",
-      "/checkpoint",
-      "/snapshot",
-    ]);
-    const isNonTask =
-      NON_TASK_CMDS.has(cmd) &&
-      !(cmd === "/workflow" && arg && arg !== "new") &&
-      !(cmd === "/clear" && arg !== "files");
-    if (busy && !isNonTask) {
-      promptQueueRef.current = [...promptQueueRef.current, input];
-      setPromptQueue(promptQueueRef.current);
+    const route = commandRoute(cmd, arg);
+    if ((busy || controller) && route === "turn") {
+      updateQueue([...promptQueueRef.current, input]);
       if (!keep) set("");
       return;
     }
     if (!keep) set("");
+    if (route === "background")
+      return background.run(
+        cmd,
+        async (signal) => {
+          const run = (name, args) => exec(name, args, false, signal);
+          if (cmd === "/doctor") return ["Doctor", await doctor(signal)];
+          if (cmd === "/mcp")
+            return [
+              "MCP",
+              arg === "list"
+                ? await mcp(agent, mcpArgs(agent, "list"), signal)
+                : await testMcp(arg.slice(5).trim(), signal),
+            ];
+          if (cmd === "/rtk")
+            return [
+              "RTK",
+              rtk
+                ? await run("rtk", ["gain"])
+                : "Run tria --rtk in your shell.",
+            ];
+          if (cmd === "/usage") {
+            const lines = [usageLine(db.sessions, size.cols)];
+            if (installed.includes(agent)) {
+              try {
+                lines.push(
+                  "",
+                  agent + " limits",
+                  safe(await limits(agent, signal)),
+                );
+              } catch (e) {
+                lines.push(
+                  agent + " limits · " + safe(e.message.slice(0, 180)),
+                );
+              }
+            }
+            return ["Usage", lines.join("\n")];
+          }
+          const { blocked } = policy();
+          const names = (
+            await run("git", [
+              "diff",
+              "--relative",
+              "--no-ext-diff",
+              "--name-only",
+              "-z",
+              "HEAD",
+            ])
+          )
+            .split("\0")
+            .filter((n) => n && !blocked(n));
+          signal.throwIfAborted();
+          return [
+            "Tracked changes",
+            names.length
+              ? await run("git", [
+                  "--literal-pathspecs",
+                  "diff",
+                  "--relative",
+                  "--no-ext-diff",
+                  "--no-renames",
+                  "HEAD",
+                  "--",
+                  ...names,
+                ])
+              : "No visible changes.",
+          ];
+        },
+        (title, text) => add(title, safe(text)),
+        () => redraw((n) => n + 1),
+      );
     let finishChanges;
     let stageEvents = [];
     let startedTask = false;
     try {
-      if (cmd === "/tasks") {
-        const elapsed = startedAt
-          ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) + "s"
-          : "";
-        const items = [];
-        if (busy) {
-          items.push("Stop running task (" + safe(busy) + (elapsed ? " · " + elapsed : "") + ")");
-          if (promptQueueRef.current.length > 0)
-            items.push("Stop current & start next queued");
-        }
-        items.push("Manage queue (" + promptQueueRef.current.length + ")");
-        if (promptQueueRef.current.length > 0) items.push("Clear all queued");
-        if (!busy && !promptQueueRef.current.length)
-          return add("Tasks", "No running task or queued prompts.");
-        return pick("Tasks", items, (label) => {
-          if (label.startsWith("Stop current & start next")) {
-            advanceQueueRef.current = true;
-            controller?.abort();
-          } else if (label.startsWith("Stop running")) {
-            advanceQueueRef.current = false;
-            controller?.abort();
-          } else if (label.startsWith("Manage queue")) {
-            void submit("/queue", true);
-          } else if (label.startsWith("Clear all queued")) {
-            promptQueueRef.current = [];
-            setPromptQueue([]);
-            add("Queue", "Cleared all queued prompts.");
-          }
-        });
-      }
-      if (cmd === "/queue") {
-        const q = promptQueueRef.current;
-        if (!q.length) return add("Queue", "No queued prompts.");
-        const rows = q.map(
-          (item, i) => `${i + 1}. ${safe(item.slice(0, 60))}`,
-        );
-        rows.push("Clear all queued");
-        return pick("Queued prompts", rows, (_, i) => {
-          if (i === q.length) {
-            promptQueueRef.current = [];
-            setPromptQueue([]);
-            return add("Queue", "Cleared all queued prompts.");
-          }
-          const picked = q[i];
-          const choices = ["Remove from queue"];
-          if (busy) choices.push("Stop current & run this now");
-          else choices.push("Run now");
-          pick(safe(picked.slice(0, 56)), choices, (_, c) => {
-            const nextList = promptQueueRef.current.filter((_, idx) => idx !== i);
-            promptQueueRef.current = nextList;
-            setPromptQueue(nextList);
-            if (c === 0) return add("Queue", "Removed: " + safe(picked.slice(0, 60)));
-            if (busy) {
-              promptQueueRef.current = [picked, ...nextList];
-              setPromptQueue(promptQueueRef.current);
-              advanceQueueRef.current = true;
-              controller?.abort();
-            } else {
-              void submit(picked, false, true);
-            }
-          });
-        });
-      }
+      if (cmd === "/tasks") return taskMenu();
+      if (cmd === "/queue") return queueMenu();
+      if (cmd === "/next" || cmd === "/stop") return stopTurn(cmd === "/next");
       if (cmd === "/copy") {
         if (arg) return copy(arg);
         return pick(
@@ -795,15 +880,6 @@ function App() {
             ? "Wheel scrolling enabled. Use /mouse select for drag selection."
             : "Drag to highlight text. Use Cmd+C on macOS or Ctrl+Shift+C on Linux. PgUp/PgDn scroll.",
         );
-      }
-      if (cmd === "/doctor") {
-        work("Checking CLIs and MCP");
-        return add("Doctor", await doctor());
-      }
-      if (cmd === "/mcp" && /^test(?:\s|$)/.test(arg)) {
-        if (!arg.slice(5).trim()) return set("/mcp test ");
-        work("Checking MCP");
-        return add("MCP", await testMcp(arg.slice(5).trim()));
       }
       if (cmd === "/update") {
         work("Checking release");
@@ -910,7 +986,7 @@ function App() {
         return pick(
           "More tools",
           names.map((k) => ("/" + k).padEnd(13) + settingsCommands[k]),
-          (_, i) => void submit("/" + names[i], true),
+          (_, i) => void submitRef.current("/" + names[i], true),
         );
       }
       if (cmd === "/mode") {
@@ -1018,11 +1094,6 @@ function App() {
           policy().patterns.trim() || "Use /ignore private/ or /ignore *.log",
         );
       }
-      if (cmd === "/rtk")
-        return add(
-          "RTK · " + (rtk ? "installed" : "not detected"),
-          rtk ? await exec("rtk", ["gain"]) : "Run tria --rtk in your shell.",
-        );
       if (cmd === "/auth") {
         refreshProviders();
         const names = Object.keys(providers);
@@ -1121,6 +1192,20 @@ function App() {
         return settings(r === "improve");
       }
       if (cmd === "/rules" || cmd === "/md") return docs();
+      if (cmd === "/mcp" && !arg)
+        return pick(
+          "MCP · " + agent,
+          [
+            "List servers",
+            "Test HTTP connection…",
+            "Add HTTP server…",
+            "Remove server…",
+          ],
+          (_, i) =>
+            i
+              ? set(["", "/mcp test ", "/mcp add ", "/mcp remove "][i])
+              : void submitRef.current("/mcp list", true),
+        );
       if (cmd === "/mcp") return servers(arg);
       if (cmd === "/skills") {
         const names = skillNames;
@@ -1274,55 +1359,11 @@ function App() {
           session.notes || "No notes. Use /context followed by instructions.",
         );
       }
-      if (cmd === "/usage") {
-        const lines = [usageLine(db.sessions, size.cols)];
-        if (installed.includes(agent)) {
-          work("Checking limits · " + agent);
-          try {
-            lines.push("", agent + " limits:", safe(await limits(agent)));
-          } catch (e) {
-            lines.push("", agent + " limits: " + safe(e.message.slice(0, 180)));
-          } finally {
-            work("");
-          }
-        }
-        return add("Usage", lines.join("\n"));
-      }
       if (cmd === "/files") {
         toggleFiles((open) => !open);
         return;
       }
-      if (cmd === "/diff") {
-        work("Reading Git");
-        const { blocked } = policy();
-        const names = (
-          await exec("git", [
-            "diff",
-            "--relative",
-            "--no-ext-diff",
-            "--name-only",
-            "-z",
-            "HEAD",
-          ])
-        )
-          .split("\0")
-          .filter((n) => n && !blocked(n));
-        return add(
-          "Tracked changes",
-          names.length
-            ? await exec("git", [
-                "--literal-pathspecs",
-                "diff",
-                "--relative",
-                "--no-ext-diff",
-                "--no-renames",
-                "HEAD",
-                "--",
-                ...names,
-              ])
-            : "No visible changes.",
-        );
-      }
+
       const named =
         cmd === "/skill"
           ? arg.split(/\s/)[0]
@@ -1438,6 +1479,8 @@ function App() {
       controller = new AbortController();
       controller.permission = planning ? "plan" : access;
       startedTask = true;
+      controller.task = input;
+      work("Starting…");
       if (access === "full") changeMode("manual");
       if (approving) {
         const missing = session.pendingPlan.files?.filter(
@@ -1505,7 +1548,8 @@ function App() {
           if (i === 0) add("Plan saved", "Use /approve when ready.");
           return i === 1 ? "approve" : "hold";
         },
-        work(label) {
+        work(label, permission) {
+          if (permission) controller.permission = permission;
           work(label);
           if (label) {
             turnStartedAt = Date.now();
@@ -1593,16 +1637,9 @@ function App() {
           setLiveSteps([]);
         },
         preview() {
-          return new Promise((resolve) => {
-            work("");
-            stream("");
-            index(0);
-            show({
-              title: "Send improved request?",
-              items: ["Use improvement", "Use original", "Cancel"],
-              choose: (_, i) => resolve(i),
-              cancel: () => resolve(2),
-            });
+          return ask({
+            title: "Send improved request?",
+            items: ["Use improvement", "Use original", "Cancel"],
           });
         },
       });
@@ -1611,9 +1648,21 @@ function App() {
         return;
       }
       // Keep pasted attachment links valid until the session exits.
-      queue([]);
+      if (!queued) queue([]);
     } catch (e) {
+      if (startedTask && controller.signal.aborted) {
+        add(
+          "Stopped",
+          controller.advance
+            ? "Starting next queued prompt."
+            : "Agent stopped.",
+          false,
+          stageEvents,
+        );
+        return;
+      }
       if (
+        startedTask &&
         controller &&
         !controller.signal.aborted &&
         !input.startsWith("/team ") &&
@@ -1639,25 +1688,18 @@ function App() {
           add("Change tracking", advice(e));
         }
       }
-      if (!startedTask) return;
-      const wasAborted = controller?.signal.aborted;
-      const advance = advanceQueueRef.current;
-      advanceQueueRef.current = false;
-      work("");
-      stream("");
-      setLiveSteps([]);
-      setStartedAt(0);
-      controller = null;
-      void refreshTouched();
-      if (wasAborted && !advance) {
-        promptQueueRef.current = [];
-        setPromptQueue([]);
-      } else if (promptQueueRef.current.length > 0) {
-        const [next, ...rest] = promptQueueRef.current;
-        promptQueueRef.current = rest;
-        setPromptQueue(rest);
-        setTimeout(() => void submitRef.current(next, false, true), 0);
-      }
+      if (startedTask) {
+        if (controller.signal.aborted) {
+          pause(!controller.advance && promptQueueRef.current.length > 0);
+          if (!queued) queue([]);
+        }
+        work("");
+        stream("");
+        setLiveSteps([]);
+        setStartedAt(0);
+        controller = null;
+        void refreshTouched();
+      } else if (route === "turn" && !controller) work("");
     }
   }
   const start = Math.max(0, idx - 5);
@@ -1681,6 +1723,7 @@ function App() {
     files.length +
     (busy ? 1 : 0) +
     (promptQueue.length ? 1 : 0) +
+    (background.jobs.size ? 1 : 0) +
     (menu ? Math.min(9, menu.items.length) + 2 : 0) +
     (!dialog && !menu && suggestions.length
       ? Math.min(page, suggestions.length) + 1
@@ -1787,7 +1830,7 @@ function App() {
               color={mint}
               width={size.cols - 6}
               rows={dialogRows}
-              wheelMode={db.mouseScroll !== false}
+              wheelMode={db.mouseScroll === true}
               onPasteCommand={pasteText}
               pageChat={(up) =>
                 scrollChat((up ? 1 : -1) * Math.max(1, viewRows - 1))
@@ -1799,6 +1842,7 @@ function App() {
               {menu.items.slice(start, start + 9).map((m, i) => (
                 <Text
                   key={i}
+                  wrap="truncate"
                   backgroundColor={start + i === idx ? mint : undefined}
                   color={start + i === idx ? "#10111b" : undefined}
                 >
@@ -1827,14 +1871,22 @@ function App() {
                       ? " · Ctrl+T collapse"
                       : " · Ctrl+T previous actions"
                     : ""}
-                  {" · Esc to stop · Enter queues"}
+                  {" · Ctrl+K tasks · Esc stop"}
+                </Text>
+              )}
+              {background.jobs.size > 0 && (
+                <Text color={mint} wrap="truncate">
+                  ◷ Background ({background.jobs.size}) · Ctrl+K manage ·{" "}
+                  {[...background.jobs.values()]
+                    .map((j) => j.label)
+                    .join(" · ")}
                 </Text>
               )}
               {promptQueue.length > 0 && (
                 <Text color="yellow" wrap="truncate">
-                  ◷ Queued ({promptQueue.length}):{" "}
+                  ◷ {paused ? "Paused" : "Queued"} ({promptQueue.length}) ·{" "}
+                  {controller ? "Ctrl+X next" : "/next"} ·{" "}
                   {safe(promptQueue[0].slice(0, 50))}
-                  <Text dimColor>  (/tasks · /queue)</Text>
                 </Text>
               )}
               <Box>
@@ -1882,7 +1934,7 @@ function App() {
                     busy
                       ? "Type to queue next message…"
                       : "Ask anything…  / commands · Ctrl+A attach · Ctrl+B " +
-                        (db.mouseScroll !== false ? "select" : "wheel")
+                        (db.mouseScroll === true ? "select" : "wheel")
                   }
                 />
               </Box>
@@ -1969,7 +2021,7 @@ else if (process.argv[2] === "--usage") {
 else {
   const enterShell = () =>
     process.stdout.write(
-      "\x1b[?1049h" + mouseMode(db.mouseScroll !== false) + "\x1b[2J\x1b[H",
+      "\x1b[?1049h" + mouseMode(db.mouseScroll === true) + "\x1b[2J\x1b[H",
     );
   const leaveShell = () =>
     process.stdout.write("\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l");

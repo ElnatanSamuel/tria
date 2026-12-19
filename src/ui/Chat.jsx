@@ -139,7 +139,7 @@ export function FilesPane({ files, index, accent, width, height, safe }) {
         <Text bold color={accent}>
           Touched ({files.length})
         </Text>
-        <Text dimColor>Esc/Enter ok</Text>
+        <Text dimColor>Ctrl+O hide</Text>
       </Box>
       {!files.length ? (
         <Text dimColor>No modified files yet.</Text>

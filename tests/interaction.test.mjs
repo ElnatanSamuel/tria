@@ -827,7 +827,17 @@ test("Antigravity offers only a single approval and preserves restricted mode", 
   };
   const never = async () => assert.fail("Unexpected permission prompt");
   assert.equal(
-    (await permissionReply(params, "plan", never, "darwin")).outcome.outcome,
+    (
+      await permissionReply(
+        params,
+        "plan",
+        async (spec) => {
+          assert.match(spec.title, /plan mode/);
+          return 0;
+        },
+        "darwin",
+      )
+    ).outcome.outcome,
     "cancelled",
   );
   const granted = await permissionReply(
@@ -860,7 +870,10 @@ test("Antigravity offers only a single approval and preserves restricted mode", 
       await permissionReply(
         { ...params, toolCall: { kind: "edit", title: "edit" } },
         "plan",
-        never,
+        async (spec) => {
+          assert.match(spec.title, /plan mode/);
+          return 0;
+        },
       )
     ).outcome.outcome,
     "cancelled",
@@ -1128,4 +1141,90 @@ test("approval summarizes only simple find exclusions and preserves the exact co
     assert.equal(commandPreview(command + suffix), command + suffix);
   const diff = { title: "Apply?", details: "file\n- old\n+ new" };
   assert.deepEqual(approvalView(diff), diff);
+});
+
+test("Antigravity read steps can approve the workflow file listing once", async () => {
+  const { permissionReply } = await import("../src/agents/agy-turn.mjs");
+  const command =
+    "rg --files --hidden -g '!.git' -g '!node_modules' -g '!dist' -g '!build' -g '!.tria' -g '!coverage' -g '!.DS_Store'";
+  const request = (cmd) => ({
+    toolCall: { kind: "execute", title: cmd, rawInput: { CommandLine: cmd } },
+    options: [{ kind: "allow_once", optionId: "once" }],
+  });
+  const granted = await permissionReply(
+    request(command),
+    "plan",
+    async (spec) => {
+      assert.match(spec.title, /plan mode/);
+      assert.equal(JSON.parse(spec.details).input.CommandLine, command);
+      return 1;
+    },
+  );
+  assert.equal(granted.outcome.optionId, "once");
+  for (const suffix of [
+    " > file",
+    "; echo hi",
+    " && touch file",
+    "\nsecond",
+    " | sort",
+  ]) {
+    assert.equal(
+      (
+        await permissionReply(request(command + suffix), "plan", () =>
+          assert.fail(),
+        )
+      ).outcome.outcome,
+      "cancelled",
+    );
+  }
+});
+
+test("task routes isolate checks, local menus and agent turns", async () => {
+  const { commandRoute, BackgroundTasks } =
+    await import("../src/core/tasks.mjs");
+  for (const c of [
+    "/tasks",
+    "/queue",
+    "/help",
+    "/tools",
+    "/changes",
+    "/files",
+    "/next",
+  ])
+    assert.equal(commandRoute(c), "immediate");
+  for (const c of ["/doctor", "/usage", "/diff"])
+    assert.equal(commandRoute(c), "background");
+  for (const c of [
+    "/workflow",
+    "/clear",
+    "/undo",
+    "/mode",
+    "/audit-fixed",
+    "hello",
+  ])
+    assert.equal(commandRoute(c), "turn");
+  assert.equal(commandRoute("/ignore", "dist"), "turn");
+  const tasks = new BackgroundTasks(),
+    results = [];
+  const run = (label) =>
+    tasks.run(
+      label,
+      async (signal) => {
+        await new Promise((resolve) =>
+          signal.addEventListener("abort", resolve),
+        );
+        return ["unexpected", "stale"];
+      },
+      (...args) => results.push(args),
+      () => {},
+    );
+  const one = run("one"),
+    two = run("two");
+  tasks.jobs.get(1).stop();
+  await one;
+  assert.equal(tasks.jobs.size, 1);
+  tasks.stopAll();
+  await two;
+  assert.equal(tasks.jobs.size, 0);
+  assert.deepEqual(results, []);
 });
