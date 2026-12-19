@@ -424,6 +424,17 @@ function App() {
     if (!rest.some((item) => item.f === files[i].f)) discard([files[i]]);
     queue(rest);
   }
+  function pasteText() {
+    if (process.platform !== "darwin") return "";
+    try {
+      return execFileSync("/usr/bin/pbpaste", {
+        encoding: "utf8",
+        timeout: 3000,
+      });
+    } catch {
+      return "";
+    }
+  }
   function pasteImage(allowText = false) {
     try {
       const item = paste(allowText);
@@ -462,9 +473,17 @@ function App() {
     process.stdout.write(mouseMode(enabled));
     redraw((n) => n + 1);
   }
-  function pickFile() {
+  async function pickFile() {
     if (process.platform !== "darwin") {
-      set("/attach ");
+      try {
+        const file = await ask({
+          title: "Image or audio file path",
+          free: true,
+        });
+        enqueue(attach(file));
+      } catch (e) {
+        if (!e.message.startsWith("Cancelled")) add("Attachment", e.message);
+      }
       return;
     }
     try {
@@ -1658,6 +1677,7 @@ function App() {
               width={size.cols - 6}
               rows={dialogRows}
               wheelMode={!!db.mouseScroll}
+              onPasteCommand={pasteText}
               pageChat={(up) =>
                 scrollChat((up ? 1 : -1) * Math.max(1, viewRows - 1))
               }
@@ -1712,9 +1732,11 @@ function App() {
                 <TextInput
                   value={draft}
                   onPasteCommand={
-                    !busy && process.platform === "darwin"
-                      ? () => pasteImage(true)
-                      : undefined
+                    busy
+                      ? pasteText
+                      : process.platform === "darwin"
+                        ? () => pasteImage(true)
+                        : undefined
                   }
                   onMediaPath={
                     !busy

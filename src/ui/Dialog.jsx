@@ -43,6 +43,7 @@ export default function Dialog({
   ref,
   pageChat,
   wheelMode,
+  onPasteCommand,
 }) {
   const [index, select] = useState(0),
     current = useRef(0),
@@ -115,6 +116,7 @@ export default function Dialog({
       ))}
       {free ? (
         <Prompt
+          onPasteCommand={onPasteCommand}
           value={answer}
           onChange={set}
           onSubmit={(v) => v.trim() && finish(v.trim())}
