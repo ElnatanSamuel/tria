@@ -1,6 +1,6 @@
 import "./test-sandbox.mjs";
 import test from "node:test";
-const unixTest = process.platform === "win32" ? test.skip : test;
+import { fixtureProgram } from "./fixture.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -22,10 +22,10 @@ test("attachment adapters and model flags", () => {
   for (const a of ["gemini", "agy"])
     assert.match(request(a, "", "test", [audio])[1], /read_file/);
 });
-unixTest("stream parsers, native quota reports and usage", async () => {
+test("stream parsers, native quota reports and usage", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-test-")),
     old = process.env.PATH;
-  process.env.PATH = dir + ":" + old;
+  process.env.PATH = dir + path.delimiter + old;
   try {
     const usage = { input_tokens: 23, output_tokens: 8 };
     const samples = {
@@ -44,13 +44,17 @@ unixTest("stream parsers, native quota reports and usage", async () => {
       agy: [{ event: "result", result: { response: "yes", usage } }],
     };
     for (const [a, events] of Object.entries(samples)) {
-      fs.writeFileSync(
-        path.join(dir, a),
-        '#!/bin/sh\nif [ "$1" = app-server ]; then read line; echo \'{"id":1,"result":{}}\'; read line; read line; echo \'{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":37}}}}\'; exit; fi\nif [ "$2" = /usage ]; then echo report; exit; fi\ncat >/dev/null\ncat <<EOF\n' +
-          events.map((x) => JSON.stringify(x)).join("\n") +
-          "\nEOF\n",
-        { mode: 0o700 },
-      );
+      fixtureProgram(path.join(dir,a),`
+if(process.argv[2]==="app-server"){
+  require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+    const {id}=JSON.parse(line);
+    if(id) console.log(JSON.stringify({id,result:id===1?{}:{rateLimits:{primary:{usedPercent:37}}}}));
+  });
+}else if(process.argv[3]==="/usage") console.log("report");
+else {
+  process.stdin.resume();
+  process.stdin.on("end",()=>{for(const row of ${JSON.stringify(events)})console.log(JSON.stringify(row))});
+}`);
       const r = await run(
         a,
         "",
@@ -259,11 +263,11 @@ test("slash picker opens immediately, filters, wraps, and excludes settings", ()
 });
 import { detect, installProvider } from "../src/agents/providers.mjs";
 import { usageLine } from "../src/core/usage.mjs";
-unixTest("one installed provider is enough for detection", () => {
+test("one installed provider is enough for detection", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-cli-"));
   try {
     assert.equal(detect("codex", dir), false);
-    fs.writeFileSync(path.join(dir, "agy"), "#!/bin/sh\n", { mode: 0o700 });
+    fixtureProgram(path.join(dir, "agy"), "process.exit(0)");
     assert.equal(detect("agy", dir), true);
     assert.equal(detect("claude", dir), false);
   } finally {

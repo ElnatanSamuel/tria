@@ -1,6 +1,6 @@
 import "./test-sandbox.mjs";
 import test from "node:test";
-const unixTest = process.platform === "win32" ? test.skip : test;
+import { fixtureProgram } from "./fixture.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -140,13 +140,13 @@ test("question cancellation prevents the next workflow stage", async () => {
   await assert.rejects(runWorkflow(f), /Cancelled/);
   assert.equal(f.session.turns.length, 0);
 });
-unixTest("live stdio handshake with fixture processes", async () => {
+test("live stdio handshake with fixture processes", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-rpc-")),
     old = process.env.PATH;
   try {
-    process.env.PATH = dir + ":" + old;
+    process.env.PATH = dir + path.delimiter + old;
     for (const agent of ["codex", "claude"]) {
-      fs.writeFileSync(
+      fixtureProgram(
         path.join(dir, agent),
         `#!/usr/bin/env node
 const rl=require('node:readline').createInterface({input:process.stdin})
@@ -166,7 +166,6 @@ if(x.type==='user')send({type:'control_request',request_id:'r',request:{subtype:
 if(x.type==='control_response'&&x.response.response.updatedInput.answers['Name?']==='Ada')send({type:'result',result:'OK',session_id:'known'})
 })
 `,
-        { mode: 0o700 },
       );
       const result = await run(
         agent,
@@ -256,13 +255,13 @@ test("workflow detects rate limits and lets user switch agent or skip stage", as
   );
 });
 
-unixTest("Antigravity streams paths, commands and local edits before the result", async () => {
+test("Antigravity streams paths, commands and local edits before the result", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-tools-"));
   const old = process.env.PATH;
   const events = [];
   try {
     fs.writeFileSync("sample.txt", "before\n");
-    fs.writeFileSync(
+    fixtureProgram(
       path.join(dir, "agy"),
       `#!/usr/bin/env node
 const send = (tool_name, args) => console.log(JSON.stringify({
@@ -274,9 +273,8 @@ send("edit_file",{TargetFile:"sample.txt"});
 require("node:fs").writeFileSync("sample.txt","after\\n");
 setTimeout(()=>console.log(JSON.stringify({event:"result",result:{response:"OK"}})),400);
 `,
-      { mode: 0o700 },
     );
-    process.env.PATH = dir + ":" + old;
+    process.env.PATH = dir + path.delimiter + old;
     await run(
       "agy",
       "",
@@ -385,17 +383,17 @@ test("editor links encode paths without changing the displayed name", async () =
   }
 });
 
-unixTest("Claude, Free, Gemini and Codex emit a named diff before the final response", async () => {
+test("Claude, Free, Gemini and Codex emit a named diff before the final response", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-diffs-"));
   const old = process.env.PATH,
     gateway = process.env.ANTHROPIC_BASE_URL;
   try {
-    process.env.PATH = dir + ":" + old;
+    process.env.PATH = dir + path.delimiter + old;
     process.env.ANTHROPIC_BASE_URL = "http://localhost:8765";
     for (const a of ["claude", "free", "gemini", "codex"]) {
       const file = a + ".txt";
       fs.writeFileSync(file, "old\n");
-      fs.writeFileSync(
+      fixtureProgram(
         path.join(dir, a === "free" ? "claude" : a),
         `#!/usr/bin/env node
 const file=${JSON.stringify(file)};
@@ -423,7 +421,6 @@ if(${a === "codex"}){
   send({type:"result",result:"DONE"});
 }
 `,
-        { mode: 0o700 },
       );
       const events = [];
       await run(
@@ -1034,7 +1031,7 @@ test("stage activity stays out of handoffs and doesn't add provider calls", asyn
   );
 });
 
-unixTest("Claude workflow events show nested file reads once and keep the final answer clean", async () => {
+test("Claude workflow events show nested file reads once and keep the final answer clean", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-claude-progress-")),
     old = process.env.PATH;
   const events = [
@@ -1110,14 +1107,13 @@ unixTest("Claude workflow events show nested file reads once and keep the final 
     { type: "result", result: "Ready" },
   ];
   try {
-    fs.writeFileSync(
+    fixtureProgram(
       path.join(dir, "claude"),
       "#!/usr/bin/env node\nfor(const event of " +
         JSON.stringify(events) +
         ")console.log(JSON.stringify(event));",
-      { mode: 0o700 },
     );
-    process.env.PATH = dir + ":" + old;
+    process.env.PATH = dir + path.delimiter + old;
     const f = fixture();
     delete f.execute;
     f.steps = [{ a: "claude", role: "chat", model: "test" }];
@@ -1334,20 +1330,11 @@ test("workflows migrate across project folders without sharing chat or losing co
   }
 });
 
-unixTest("voice helper inserts a draft only after finish and discards cancelled speech", async () => {
+test("voice helper inserts a draft only after finish and discards cancelled speech", async () => {
   const { dictate, appendTranscript } = await import("../src/ui/dictation.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-voice-"));
   try {
-    const bin = path.join(dir, "voice");
-    fs.writeFileSync(
-      bin,
-      `#!/bin/sh
-echo '{"status":"Listening"}'
-read action
-echo '{"text":"hello world"}'
-`,
-      { mode: 0o700 },
-    );
+    const bin = fixtureProgram(path.join(dir,"voice"),`console.log(JSON.stringify({status:"Listening"}));process.stdin.resume();process.stdin.on("end",()=>console.log(JSON.stringify({text:"hello world"})))`);
     const first = dictate(() => {}, bin);
     first.finish();
     assert.equal(
@@ -1445,20 +1432,11 @@ test("read search accepts quoted arguments and rejects shell operations", async 
     assert.equal(readCommand(cmd), false, cmd);
 });
 
-unixTest("Whisper passes paths as separate arguments and normalizes the transcript", async () => {
+test("Whisper passes paths as separate arguments and normalizes the transcript", async () => {
   const { transcribeWav } = await import("../src/ui/whisper.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria local voice "));
   try {
-    const cli = path.join(dir, "voice test");
-    fs.writeFileSync(
-      cli,
-      `#!/bin/sh
-test "$2" = "my model" && test "$4" = "audio file.wav" || exit 1
-echo " A draft"
-echo "for review. "
-`,
-      { mode: 0o700 },
-    );
+    const cli = fixtureProgram(path.join(dir,"voice test"),`if(process.argv[3]!=="my model"||process.argv[5]!=="audio file.wav")process.exit(1); console.log(" A draft");console.log("for review. ")`);
     const config = { cli, model: "my model" };
     assert.equal(
       await transcribeWav(config, "audio file.wav"),
@@ -1521,26 +1499,15 @@ test("live Whisper bounds preview work and keeps the entire recording for the dr
   }
 });
 
-unixTest("Amharic selects multilingual Whisper for live and final text", async () => {
+test("Amharic selects multilingual Whisper for live and final text", async () => {
   const { whisperConfig, transcribeWav } =
     await import("../src/ui/whisper.mjs");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tria-am-"));
-  const cli = path.join(root, "whisper-cli"),
-    english = path.join(root, "ggml-small.en-q5_1.bin"),
+  const english = path.join(root, "ggml-small.en-q5_1.bin"),
     multi = path.join(root, "multi.bin");
   const old = { ...process.env };
   try {
-    fs.writeFileSync(
-      cli,
-      `#!/bin/sh
-while [ "$#" -gt 0 ]; do
- if [ "$1" = "-l" ] && [ "$2" = "am" ]; then echo 'ሰላም ዓለም'; exit 0; fi
- shift
-done
-exit 1
-`,
-      { mode: 0o700 },
-    );
+    const cli=fixtureProgram(path.join(root,"whisper-cli"),`if(process.argv[process.argv.indexOf("-l")+1]!=="am")process.exit(1);console.log("ሰላም ዓለም")`);
     fs.writeFileSync(english, "");
     fs.writeFileSync(multi, "");
     process.env.TRIA_WHISPER_CLI = cli;
@@ -1565,22 +1532,11 @@ exit 1
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
-unixTest("Apple inline transcription delivers levels, drafts and the final text separately", async () => {
+test("Apple inline transcription delivers levels, drafts and the final text separately", async () => {
   const { dictate } = await import("../src/ui/dictation.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-apple-"));
   try {
-    const cli = path.join(dir, "mic");
-    fs.writeFileSync(
-      cli,
-      `#!/bin/sh
-echo '{"status":"Apple"}'
-echo '{"level":"0.55"}'
-echo '{"partial":"A test"}'
-read action
-echo '{"text":"A test sentence."}'
-`,
-      { mode: 0o700 },
-    );
+    const cli = fixtureProgram(path.join(dir,"mic"),`for(const event of [{status:"Apple"},{level:"0.55"},{partial:"A test"}])console.log(JSON.stringify(event));process.stdin.resume();process.stdin.on("end",()=>console.log(JSON.stringify({text:"A test sentence."})))`);
     let ready;
     const partial = new Promise((resolve) => (ready = resolve));
     const events = [];

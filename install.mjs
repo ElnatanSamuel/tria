@@ -40,7 +40,7 @@ if (process.platform !== "win32") {
     ci();
     run(process.execPath, ["src/build.mjs"], stage);
     ci("--omit=dev", "--ignore-scripts");
-    run(process.execPath, ["--test", "tests/platform.test.mjs"], stage);
+    run(process.execPath, ["tests/run.mjs"], stage);
     fs.writeFileSync(path.join(stage, ".source-dir"), source);
     const temp = path.join(stage, "tria.cmd");
     fs.writeFileSync(

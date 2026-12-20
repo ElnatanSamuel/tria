@@ -28,7 +28,7 @@ cd "$stage/new"
 npm ci --no-audit --no-fund
 npm run build
 npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-node --test tests/tests.mjs tests/interaction.test.mjs tests/platform.test.mjs
+node tests/run.mjs
 chmod +x dist/ui/tria.mjs
 printf '%s\n' "$source_dir" > .source-dir
 cd "$base"
