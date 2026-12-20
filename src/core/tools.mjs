@@ -13,7 +13,7 @@ export const commands = {
   models: "Select model or enter an ID",
   effort: "Set reasoning effort for the selected model",
   workflow: "Build, manage or run workflows",
-  parallel: "Compare independent attempts in Git worktrees",
+  parallel: "Run different tasks in Git worktrees",
   usage: "Check tokens and limits",
   tasks: "Running tasks and queue · Ctrl+K",
   stop: "Stop current turn and pause queue",

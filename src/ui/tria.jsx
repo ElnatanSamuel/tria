@@ -14,6 +14,7 @@ import { beginChanges, sessionFiles, undo } from "../core/changes.mjs";
 import { formatRecord } from "../core/record.mjs";
 import { createPermissionGuard } from "../agents/permissions.mjs";
 import { exportWorkflow, parseWorkflowImport } from "../core/flow-store.mjs";
+import { parallelMenu } from "./parallel.mjs";
 import { runParallel } from "../core/parallel.mjs";
 import { selectionRows, clickedFile } from "./selection.mjs";
 import { existingFile, openEditor } from "./links.mjs";
@@ -57,6 +58,7 @@ import { render, Box, Text, useInput, useApp } from "ink";
 import TextInput from "./Prompt.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { openSpecialists, resolveAgents, specialistMenu, parallelProfiles } from "./specialists.mjs";
 import { openProject } from "../core/store.mjs";
 import path from "node:path";
 
@@ -74,6 +76,7 @@ import {
 } from "../agents/engines.mjs";
 process.umask(0o077);
 const { db, save, refreshFlows } = openProject();
+const library = openSpecialists();
 if (!process.env.TRIA_IDE && db.editor) process.env.TRIA_IDE = db.editor;
 let activated = null;
 let session = { turns: [], notes: "" };
@@ -418,6 +421,7 @@ function App() {
       return new Map();
     }
   }, []);
+  const specialists = resolveAgents(library, db, agent, loadedSkills);
   const flowNames = Object.keys(db.flows);
   const skillNames = useMemo(() => [...loadedSkills.keys()], [loadedSkills]);
   const add = (
@@ -559,7 +563,7 @@ function App() {
   const matchesFor = (line) =>
     line === "/"
       ? shortcuts
-      : slashMatches(line, commands, [...flowNames, ...skillNames]);
+      : slashMatches(line, commands, [...flowNames, ...skillNames, ...Object.keys(specialists)]);
   function actions() {
     const names = shortcuts;
     pick(
@@ -1342,7 +1346,18 @@ function App() {
       }
       if (cmd === "/exit") return app.exit();
       if (cmd === "/help") return add("Commands", help);
-      if (cmd === "/agent") return chooseAgent();
+      if (cmd === "/agent" || cmd === "/harness") return chooseAgent();
+      if (cmd === "/agents") {
+        library.refresh();
+        refreshFlows();
+        try {
+          const draft = await specialistMenu({library, db, agent, skills:loadedSkills, ask, work, add, access, arg, save});
+          if (draft) set(draft + " ");
+        } catch (error) {
+          if (!error.message.startsWith("Cancelled")) throw error;
+        }
+        return;
+      }
       if (cmd.startsWith("/") && agents.includes(cmd.slice(1)))
         return switchTo(cmd.slice(1));
       if (cmd === "/auto") {
@@ -1356,13 +1371,17 @@ function App() {
       }
       if (cmd === "/roles") return settings();
       if (cmd === "/parallel") {
-        const task = arg || await ask({
-          title: "Parallel · What should each agent do?",
-          details: "Each agent starts from the latest Git commit in a separate worktree. Uncommitted edits are excluded.\nExample: Find and fix the failing tests.",
-          free: true,
-        });
-        let parallelMode = access;
-        if (access === "manual") {
+        const compare = /^@[^ ]+\s+@/.test(arg);
+        const batch = compare
+          ? parallelProfiles(arg, specialists, loadedSkills, db.agentNotes)
+          : await parallelMenu({arg,db,ask,work,available:installed.filter(a=>a!=="free"),specialists,skills:loadedSkills});
+        if (!batch) return;
+        const {task, team} = batch;
+        const picked = batch.picked || Object.keys(team);
+        if (picked.length < 2) throw Error("Parallel requires at least two tasks or specialists.");
+        const prompt = compare ? arg : task;
+        let parallelMode = team && Object.values(team).every(p => !p.write) ? "plan" : access;
+        if (parallelMode === "manual") {
           const choice = await ask({
             title: "Parallel · Choose permissions for this run",
             details: "Parallel cannot approve individual edits in Manual mode. Your saved mode will stay Manual.",
@@ -1379,16 +1398,20 @@ function App() {
           (a) => a !== "free" && supported(a).includes(parallelMode),
         );
         if (!candidates.length) throw Error("No installed agents support " + parallelMode + " for /parallel.");
-        const picked = candidates.slice(0, 3);
+
+        if (team) for (const {a,write} of Object.values(team)) {
+          if (a === "free" || !installed.includes(a) || !supported(a).includes(write ? parallelMode : "plan"))
+            throw Error(a + " unavailable for this Parallel run. Choose another harness or mode.");
+        }
         const start = await ask({
           title: "Parallel · " + parallelMode + " · " + picked.length + " agent" + (picked.length === 1 ? "" : "s"),
-          details: task + "\n" + picked.map(a => a + " / " + (db.choices[a] || "default")).join("\n") +
-            "\nEach runs separately from Git HEAD and uses its own quota. " +
-            (parallelMode === "plan" ? "Review only." : "Choose one patch to apply or discard all."),
-          items: ["Run " + (picked.length === 1 ? "one agent" : "in parallel"), "Cancel"],
+          details: task + "\n" + picked.map(a => team ? a + " · " + team[a].a + " / " + (team[a].model || "default") + (team[a].effort ? " · " + team[a].effort : "") + " · " + (team[a].write ? parallelMode : "plan") : a + " / " + (db.choices[a] || "default")).join("\n") +
+            "\nStarts from Git HEAD without local edits. Each task uses its own quota. " +
+            (parallelMode === "plan" ? "Review only." : compare ? "Choose one patch or discard all." : "Review and apply each patch separately."),
+          items: ["Cancel", "Start " + picked.length + (compare ? " comparisons" : " tasks")],
         });
-        if (start !== 0) return;
-        const route = picked.includes("claude") ? claudeRoute() : "";
+        if (start !== 1) return;
+        const route = picked.some(n => (team?.[n]?.a || n) === "claude") ? claudeRoute() : "";
         if (route && trusted.current !== route) {
           const choice = await ask({
             title:
@@ -1409,10 +1432,11 @@ function App() {
         startedTask = true;
         setLiveSteps([]);
         setStartedAt(Date.now());
-        const request = "/parallel " + task;
+        const request = "/parallel " + prompt;
         add("You", request);
         work("Preparing isolated Git worktrees…");
         const result = await runParallel({
+          team,
           permissionGuard,
           access: parallelMode,
           task,
@@ -1443,23 +1467,41 @@ function App() {
         if (result.ok.length) {
           session.agent = agent;
           for (const item of result.ok)
-            session.turns.push({at: Date.now(), q: request, role:"review", workflowStep:"Parallel", a:item.a, model:db.choices[item.a] || "", text:item.res.text || "", usage:item.res.usage});
+            session.turns.push({at: Date.now(), q: team[item.a].task || request, role:team[item.a].write && parallelMode!=="plan"?"code":"review", workflowStep:"Parallel · "+item.a, a:team?.[item.a]?.a || item.a, model:team?.[item.a]?.model ?? db.choices[item.a] ?? "", text:item.res.text || "", usage:item.res.usage});
           db.sessions = [session, ...db.sessions.filter(s => s !== session)];
           safeSave();
         }
         const withDiff = result.ok.filter((x) => x.diff.trim());
         if (parallelMode !== "plan" && withDiff.length) {
-          const choice = await ask({
-            title: "Apply changes from a parallel worktree?",
-            items: [
-              "Discard all",
-              ...withDiff.map((x) => `Apply ${x.a} (${x.files.length} files)`),
-            ],
-          });
-          if (choice >= 1) {
-            finishChanges = beginChanges(session, request);
-            const chosen = withDiff[choice - 1];
-            result.apply(chosen.diff);
+          let patches = withDiff;
+          if (compare) {
+            const choice = await ask({
+              title:"Apply changes from one comparison?",
+              items:["Discard all", ...withDiff.map(x=>"Apply "+x.a+" ("+x.files.length+" files)")],
+            });
+            patches = choice ? [withDiff[choice-1]] : [];
+          }
+          const applied = new Set();
+          for (const chosen of patches) {
+            const missing = chosen.wait?.find(id=>withDiff.some(x=>x.a===id) && !applied.has(id));
+            if (missing) {
+              add("Skipped "+chosen.a, "Requires the patch from "+missing);
+              continue;
+            }
+            const overlap=patches.filter(x=>applied.has(x.a) && !chosen.wait?.includes(x.a) && x.files.some(f=>chosen.files.includes(f)));
+            if (!compare && await ask({
+              title: chosen.a+" · "+team[chosen.a].task,
+              details: (overlap.length?"Unexpected file overlap with "+overlap.map(x=>x.a).join(", ")+". Git will check for conflicts.\n":"")+chosen.files.join(", "),
+              items:["Skip patch","Apply patch"],
+            })!==1)continue;
+            finishChanges ??= beginChanges(session, request);
+            try {
+              result.apply(chosen.diff);
+              applied.add(chosen.a);
+            } catch(error) {
+              add("Could not apply "+chosen.a,error.message);
+              continue;
+            }
             const links = chosen.files.filter(file => existingFile(file)).map(file =>
               "[" + file.replace(/[\[\]\r\n]/g, " ") + "](" +
               encodeURIComponent(file).replaceAll("(", "%28").replaceAll(")", "%29") + ")"
@@ -1485,8 +1527,8 @@ function App() {
         const target = arg.slice(7).trim();
         const raw = readDoc(target, 128000);
         const parsed = parseWorkflowImport(raw, agents);
-        if (!validName(parsed.name, skills()))
-          throw Error("Workflow name conflicts with a built-in command or skill: " + parsed.name);
+        if (!validName(parsed.name, skills()) || specialists[parsed.name])
+          throw Error("Workflow name conflicts with a command, agent or skill: " + parsed.name);
         const preview = parsed.steps
           .map(
             (s, i) =>
@@ -1509,6 +1551,7 @@ function App() {
         try {
           refreshFlows();
           return await workflowMenu({
+            specialists,
             db,
             ask,
             agent,
@@ -1716,11 +1759,13 @@ function App() {
       let skill = "",
         q = ["/plan", "/team", "/workflow"].includes(cmd) ? arg : input;
       if (cmd.startsWith("/")) refreshFlows();
+      const specialist = cmd !== "/skill" && !Object.hasOwn(db.flows, named) && specialists[named];
       const custom =
         cmd.startsWith("/") &&
         cmd !== "/skill" &&
-        Object.hasOwn(db.flows, named);
-      if (custom) q = arg || "Run the saved workflow on the current project.";
+        (specialist || Object.hasOwn(db.flows, named));
+      if (specialist) q = arg || "Apply /" + named + " to the current project.";
+      else if (custom) q = arg || "Run the saved workflow on the current project.";
       const approving = cmd === "/approve";
       const planning = !approving && (cmd === "/plan" || access === "plan");
       if (approving) {
@@ -1755,8 +1800,9 @@ function App() {
           : agent;
       if (!target) throw Error("Audio requires a Google CLI.");
       let steps = custom
-        ? prepareFlow(named, db.flows[named], q)
+        ? prepareFlow(named, specialist ? [specialist] : db.flows[named], q, loadedSkills)
         : stages(db, target, team || planning || approving);
+      if (specialist && db.agentNotes?.[named]) steps[0].custom.instruction += "\nProject notes: " + db.agentNotes[named];
       if (custom && planning && steps.some((s) => s.role === "code")) {
         const firstWrite = steps.findIndex((s) => s.role === "code");
         if (!firstWrite)
@@ -2308,7 +2354,7 @@ function App() {
                       const matches = matchesFor(line);
                       const choice = matches[line === draft ? active : 0];
                       selectCommand(0);
-                      if (choice && loadedSkills.has(choice)) {
+                      if (choice && (loadedSkills.has(choice) || specialists[choice])) {
                         set("/" + choice + " ");
                         return;
                       }
@@ -2349,7 +2395,7 @@ function App() {
                   ? "skill"
                   : flowNames.includes(name)
                     ? "workflow · " + db.flows[name].length + " steps"
-                    : commands[name]}
+                    : specialists[name] ? "agent · " + specialists[name].a : commands[name]}
               </Text>
             );
           })}
@@ -2397,8 +2443,8 @@ else if (process.argv[2] === "workflow" && process.argv[3] === "export") {
   const file = process.argv[4];
   if (!file) throw Error("Use: tria workflow import ./file.json");
   const parsed = parseWorkflowImport(readDoc(file, 128000), agents);
-  if (!validName(parsed.name, skills()))
-    throw Error("Workflow name conflicts with a built-in command or skill: " + parsed.name);
+  if (!validName(parsed.name, skills()) || specialists[parsed.name])
+    throw Error("Workflow name conflicts with a command, agent or skill: " + parsed.name);
   console.log(
     parsed.steps
       .map((s, i) => `${i + 1}. ${s.a}${s.model ? "/" + s.model : ""} [${s.write ? "edit" : "read"}]: ${s.instruction}`)

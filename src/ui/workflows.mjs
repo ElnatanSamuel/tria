@@ -1,3 +1,4 @@
+import { conditions, conditionFields } from "../core/conditions.mjs";
 import { selectEffort } from "./effort.mjs";
 import { effortLabel, savedEffort } from "../agents/effort.mjs";
 import { commands, settingsCommands, skills, readDoc } from "../core/tools.mjs";
@@ -19,7 +20,13 @@ export function validName(name, known) {
       "skill",
       "model",
       "md",
-      "snapshot", "workflows", "approve", "reject", "plan", "skills", "settings",
+      "snapshot",
+      "workflows",
+      "approve",
+      "reject",
+      "plan",
+      "skills",
+      "settings",
       "constructor",
     ].includes(name)
   );
@@ -44,6 +51,7 @@ export function prepareFlow(name, flow, task, known = skills()) {
       a: s.a,
       model: s.model,
       effort: s.effort,
+      ...conditionFields(s),
       role: s.write ? "code" : "review",
       custom: {
         label:
@@ -70,7 +78,10 @@ const describe = (s) =>
   s.a +
   " / " +
   (s.model || "default") +
-  effortLabel(s.effort);
+  effortLabel(s.effort) +
+  (s.after
+    ? " · " + conditions[s.after] + (s.retries ? " ×" + s.retries : "")
+    : "");
 export async function workflowMenu({
   db,
   ask,
@@ -92,15 +103,16 @@ export async function workflowMenu({
     (a) => a !== "free" || gatewayConfigured(),
   );
   if (!available.length) throw Error("Use /auth to install a provider first.");
-  const route = routePicker(db,ask,work,available);
+  const route = routePicker(db, ask, work, available);
   const action = async () => {
     const list = [...known.keys()].sort();
     const choice = await choose("What should this step do?", [
       "Write instructions…",
       ...list.map((n) => "/" + n),
-      ...Object.keys(specialists).map(n=>"Agent · /"+n),
+      ...Object.keys(specialists).map((n) => "Agent · /" + n),
     ]);
-    if(choice>list.length) return {profile: Object.values(specialists)[choice-list.length-1]};
+    if (choice > list.length)
+      return { profile: Object.values(specialists)[choice - list.length - 1] };
     if (choice === 0)
       return {
         instruction: await text(
@@ -122,7 +134,11 @@ export async function workflowMenu({
       const name = (await text("Slash command name · e.g. audit-fix"))
         .replace(/^\//, "")
         .toLowerCase();
-      if (validName(name, known) && ((!names.includes(name) && !Object.hasOwn(specialists,name)) || name === old))
+      if (
+        validName(name, known) &&
+        ((!names.includes(name) && !Object.hasOwn(specialists, name)) ||
+          name === old)
+      )
         return name;
       await choose("Name taken or invalid. Use letters, numbers and hyphens.", [
         "Try again",
@@ -135,7 +151,7 @@ export async function workflowMenu({
       "Create workflow…",
       "Plan → Code → Review · default settings",
       "Run default workflow…",
-      "Parallel · compare independent attempts…",
+      "Parallel · run different tasks…",
       ...names.map((n) => "/" + n + " · " + db.flows[n].length + " steps"),
     ]);
     if (pick === 1) return settings();
@@ -180,10 +196,12 @@ export async function workflowMenu({
       "Blank workflow",
       "Audit → Fix" + (pony ? " · /ponytail-audit" : ""),
       "Plan → Code → Review",
+      "Audit → Fix → Verify · stop if clean, retry once",
     ]);
     name =
       template === 1 &&
       !names.includes("audit-fix") &&
+      !Object.hasOwn(specialists, "audit-fix") &&
       validName("audit-fix", known)
         ? "audit-fix"
         : await nameFor();
@@ -193,7 +211,7 @@ export async function workflowMenu({
       ...(db.roles[role] || { a: agent, model: db.choices[agent] || "" }),
     });
     steps =
-      template === 1
+      template === 1 || template === 3
         ? [
             {
               ...make(
@@ -228,6 +246,18 @@ export async function workflowMenu({
               ),
             ]
           : [];
+    if (template === 3) {
+      steps[0].after = "stopPass";
+      steps.push({
+        ...make(
+          "Verify the latest fixes against the audit. Run relevant tests when permitted. Report unresolved issues with evidence.",
+          false,
+          "review",
+        ),
+        after: "retry",
+        retries: 1,
+      });
+    }
     for (const [i, step] of steps.entries())
       Object.assign(
         step,
@@ -237,7 +267,9 @@ export async function workflowMenu({
             "/" +
             steps.length +
             " · " +
-            (template === 1 ? ["Audit", "Fix"] : ["Plan", "Code", "Review"])[i],
+            (template === 1 || template === 3
+              ? ["Audit", "Fix", "Verify"]
+              : ["Plan", "Code", "Review"])[i],
         ),
       );
   }
@@ -250,13 +282,21 @@ export async function workflowMenu({
     ]);
     if (index === steps.length) {
       const step = await action();
-      if(step.profile) steps.push({...step.profile});
-      else steps.push({
-        ...step,
-        write: await access(),
-        ...(await route("Step " + (steps.length + 1))),
-      });
+      if (step.profile) steps.push({ ...step.profile });
+      else
+        steps.push({
+          ...step,
+          write: await access(),
+          ...(await route("Step " + (steps.length + 1))),
+        });
     } else if (index === steps.length + 1 && steps.length) {
+      if (steps[0]?.after === "retry") {
+        await choose(
+          "A retry needs a preceding step. Move the check or change its condition.",
+          ["Back"],
+        );
+        continue;
+      }
       if (original && original !== name) delete db.flows[original];
       db.flows[name] = steps;
       save();
@@ -279,6 +319,7 @@ export async function workflowMenu({
         "Move earlier",
         "Move later",
         "Remove step",
+        "After step · " + conditions[step.after || "always"],
         "Back",
       ]);
       if (edit === 0) Object.assign(step, await route());
@@ -297,13 +338,32 @@ export async function workflowMenu({
       if (edit === 5 && index < steps.length - 1)
         steps.splice(index + 1, 0, ...steps.splice(index, 1));
       if (edit === 6) steps.splice(index, 1);
+      if (edit === 7) {
+        const keys = Object.keys(conditions).filter(
+          (k) => index > 0 || k !== "retry",
+        );
+        const after =
+          keys[
+            await choose(
+              "After step " + (index + 1) + " · use the agent’s verdict",
+              keys.map((k) => conditions[k]),
+            )
+          ];
+        const retries =
+          after === "retry"
+            ? 1 + (await choose("Maximum extra attempts", ["1", "2", "3"]))
+            : undefined;
+        delete step.after;
+        delete step.retries;
+        Object.assign(step, conditionFields({ after, retries }));
+      }
     }
   }
 }
 
-export function routePicker(db,ask,work,available){
-  const choose=(title,items)=>ask({title,items});
-  const text=title=>ask({title,free:true});
+export function routePicker(db, ask, work, available) {
+  const choose = (title, items) => ask({ title, items });
+  const text = (title) => ask({ title, free: true });
   const cache = new Map();
   const route = async (label = "Step") => {
     const a =

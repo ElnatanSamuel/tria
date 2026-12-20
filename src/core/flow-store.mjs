@@ -1,3 +1,4 @@
+import { conditionFields } from "./conditions.mjs";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -130,6 +131,7 @@ export function parseWorkflowImport(raw, allowedAgents) {
       skill: s.skill ? String(s.skill) : "",
       instruction: s.instruction,
       write: Boolean(s.write),
+      ...conditionFields(s),
     })),
   };
 }

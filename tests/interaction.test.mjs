@@ -2213,3 +2213,118 @@ test("createPermissionGuard rolls back always approval when save fails", () => {
   assert.equal(guard.isAllowed("cmd:echo ok", new Set()), false);
   assert.deepEqual(db.approvals, []);
 });
+
+test("specialists follow the active model, persist custom roles and respect command conflicts", async () => {
+  const {openSpecialists,resolveAgents,specialistMenu,parallelProfiles} = await import("../src/ui/specialists.mjs");
+  const {prepareFlow} = await import("../src/ui/workflows.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),"tria-profiles-"));
+  try {
+    const library = openSpecialists(dir);
+    const db = {flows:{},choices:{codex:"demo"},recent:{}};
+    const skills = new Map();
+    const menu = {library,db,agent:"codex",skills,add:noop,work:noop,save:noop};
+    assert.equal(await specialistMenu({...menu,ask:answers(0)}),"/senior-qa");
+    await specialistMenu({...menu,arg:"new",ask:answers("smoke","Run smoke tests",0)});
+    await assert.rejects(specialistMenu({...menu,arg:"new",ask:answers("agents")}),/unused/);
+    db.flows.architect = [];
+    skills.set("reviewer","skill");
+    const profiles = resolveAgents(openSpecialists(dir),db,"codex",skills);
+    assert.equal(profiles.architect,undefined);
+    assert.equal(profiles.reviewer,undefined);
+    assert.equal(profiles.smoke.model,"demo");
+    const {task,team} = parallelProfiles("@smoke @senior-qa Check UI",profiles,skills,{smoke:"Use staging"});
+    assert.equal(task,"Check UI");
+    assert.match(team.smoke.instruction,/Use staging/);
+    assert.throws(()=>parallelProfiles("@unknown Check",profiles,skills));
+    const f = fixture();
+    f.steps = prepareFlow("senior-qa",[profiles["senior-qa"]],"test",skills);
+    await runWorkflow({...f,access:"manual",execute:async (a,m,p,files,sig,emit,role,opts)=>{
+      assert.equal(role,"review");
+      assert.equal(opts.mode,"plan");
+      assert.equal(opts.manualCommands,true);
+      assert.match(p,/Senior QA Engineer/);
+      return {text:"tested"};
+    }});
+    assert.equal(f.session.turns[0].text,"tested");
+  } finally {
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test("conditional checks retry the fix with fresh approval and stop at the limit",async()=>{
+  const {prepareFlow}=await import("../src/ui/workflows.mjs");
+  const {parseWorkflowImport,exportWorkflow}=await import("../src/core/flow-store.mjs");
+  const spec=[{a:"codex",instruction:"fix",write:true},{a:"codex",instruction:"test",write:false,after:"retry",retries:1}];
+  const {steps}=parseWorkflowImport(exportWorkflow({check:spec},"check"),["codex"]);
+  for(const passes of [true,false]){
+    const f=fixture();
+    let approvals=0, checks=0;
+    const result=await runWorkflow({...f,steps:prepareFlow("check",steps,"task",new Map()),access:"edits",
+      ask:async spec=>{assert.ok(spec.items.includes("Continue to editing")); approvals++;return 1},
+      execute:async(a,m,p,files,sig,emit,role)=>{
+        if(role==="code")return {text:"fixed"};
+        assert.match(p,/TRIA_PASS/);
+        checks++;
+        return {text:passes && checks===2?"TRIA_PASS":"TRIA_FAIL"};
+      },
+    });
+    assert.equal(result,passes);
+    assert.equal(checks,2);
+    assert.equal(approvals,2);
+  }
+});
+test("conditional workflow skips, stops and asks when a check has no verdict",async()=>{
+  const {nextAction}=await import("../src/core/conditions.mjs");
+  assert.equal(await nextAction("skipPass","TRIA_PASS"),"skip");
+  assert.equal(await nextAction("stopFail","TRIA_FAIL"),"stop");
+  assert.equal(await nextAction("stopPass","unclear",answers(0)),"stop");
+  assert.equal(await nextAction("retry","unclear",answers(2)),"retry");
+  assert.equal(await nextAction("ask","",answers(1)),"continue");
+});
+test("Parallel builder accepts independent tasks and preserves specialist defaults",async()=>{
+  const {parallelMenu}=await import("../src/ui/parallel.mjs");
+  const profile={a:"codex",model:"demo",effort:"high",write:true,instruction:"fix"};
+  const batch=await parallelMenu({arg:"@dev Edit src/app.js",db:{},available:["codex"],skills:new Map(),specialists:{dev:profile},
+    ask:answers(0,0,"@dev Test src/app.js",0,1,0)});
+  assert.equal(batch.team["Task-2"].task,"Test src/app.js");
+  assert.equal(batch.team["Task-1"].effort,"high");
+  assert.deepEqual(batch.team["Task-1"].paths,["src/app.js"]);
+});
+
+test("Audit Fix Verify preset saves a clean exit and a bounded loop",async()=>{
+  const {workflowMenu}=await import("../src/ui/workflows.mjs");
+  const {installed}=await import("../src/agents/engines.mjs");
+  const prior=installed.splice(0,installed.length,"claude");
+  const db={roles:{},choices:{},recent:{},flows:{}};
+  try{
+    await workflowMenu({db,agent:"claude",work:noop,add:noop,save:noop,start:true,
+      ask:async ({title,items,free})=>{
+        if(title==="Start with")return items.findIndex(s=>s.includes("Verify"));
+        if(free)return "verify-work";
+        if(items.includes("Save workflow"))return items.indexOf("Save workflow");
+        return 0;
+      }});
+    assert.deepEqual(db.flows["verify-work"].map(s=>[s.write,s.after,s.retries]),[
+      [false,"stopPass",undefined],[true,undefined,undefined],[false,"retry",1],
+    ]);
+  }finally{installed.splice(0,installed.length,...prior)}
+});
+
+test("one Parallel draft offers another task or cancellation without a run option", async () => {
+  const {parallelMenu} = await import("../src/ui/parallel.mjs");
+  const profile = {a:"codex",model:"test",write:true,instruction:"fix"};
+  let sawDraft = false;
+  const batch = await parallelMenu({
+    arg:"@dev Edit src/app.js",db:{},available:["codex"],skills:new Map(),specialists:{dev:profile},
+    ask: async ({title,items}) => {
+      if (title === "Use specialist settings?") return 0;
+      assert.match(title,/1 drafted/);
+      assert.equal(items[0],"+ Add another task");
+      assert.ok(!items.includes("Review and run"));
+      sawDraft = true;
+      return items.indexOf("Cancel");
+    }
+  });
+  assert.ok(sawDraft);
+  assert.equal(batch,undefined);
+});

@@ -12,9 +12,41 @@ export async function gitIn(cwd, ...args) {
   return (await exec("git", args, { cwd, timeout: 20000 })).stdout.trim();
 }
 
+export function schedule(agents, team) {
+  const ordered = [...agents].sort(
+    (a, b) => (team?.[b]?.weight ?? 1) - (team?.[a]?.weight ?? 1),
+  );
+  const plan = [];
+  for (const a of ordered) {
+    const paths = team?.[a]?.paths || [];
+    const dependencies = new Set();
+    for (const previous of plan) {
+      const other = team?.[previous.a];
+      if (
+        !other?.write ||
+        !paths.some((x) =>
+          other.paths?.some(
+            (y) =>
+              x === "." ||
+              y === "." ||
+              x === y ||
+              x.startsWith(y + "/") ||
+              y.startsWith(x + "/"),
+          ),
+        )
+      )
+        continue;
+      for (const id of [...previous.wait, previous.a]) dependencies.add(id);
+    }
+    plan.push({ a, wait: ordered.filter((id) => dependencies.has(id)) });
+  }
+  return plan;
+}
+
 export async function runParallel({
   task,
   agents,
+  team,
   models = {},
   access = "manual",
   signal,
@@ -40,69 +72,122 @@ export async function runParallel({
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tria-parallel-"));
   const worktrees = [];
   try {
-    for (const a of agents) {
+    const plan = schedule(agents, team);
+    for (const { a, wait } of plan) {
       const dir = path.join(root, a.replace(/[^\w-]/g, "_"));
       await gitIn(cwd, "worktree", "add", "--detach", dir, base);
-      worktrees.push({ a, dir });
+      worktrees.push({ a, dir, wait });
     }
-    const status = Object.fromEntries(agents.map((a) => [a, "Working"]));
+    const status = Object.fromEntries(
+      plan.map(({ a, wait }) => [
+        a,
+        wait.length ? "Waiting for " + wait.join(", ") : "Working",
+      ]),
+    );
     onStatus?.({ ...status });
 
     const taskRules = new Set();
-    const settled = await Promise.allSettled(
-      worktrees.map(async ({ a, dir }) => {
-        try {
-          const agentAsk = ask
-            ? (spec) => ask({ ...spec, abortOnCancel: false })
-            : ask;
-          const res = await execute(
-            a,
-            models[a] || "",
-            task + "\nWork only inside: " + dir,
-            [],
-            signal,
-            () => {},
-            access === "plan" ? "review" : "code",
-            {
-              mode: access,
-              cwd: dir,
-              ask: agentAsk,
-              permissionScope: permissionGuard
-                ? { guard: permissionGuard, taskRules }
-                : undefined,
-            },
-          );
-          // Include newly created files and preserve trailing spaces in patches.
-          if (access !== "plan") await gitIn(dir, "add", "-N", "--", ".");
-          const { stdout: names } = await exec(
-            "git",
-            ["diff", "--name-only", "-z", base],
-            { cwd: dir, timeout: 20000 },
-          );
-          const allFiles = names.split("\0").filter(Boolean);
-          const files = allFiles.filter((f) => !policy().blocked(f));
-          const diffArgs = ["diff", "--no-ext-diff", "--binary", base];
-          if (files.length !== allFiles.length)
-            diffArgs.push("--", ...files);
-          const { stdout: diff } =
-            files.length === 0 && allFiles.length > 0
-              ? { stdout: "" }
-              : await exec("git", diffArgs, {
-                  cwd: dir,
-                  timeout: 20000,
-                  maxBuffer: 8 * 1024 * 1024,
-                });
-          status[a] =
-            "Done" + (files.length ? " (" + files.length + " files)" : "");
-          onStatus?.({ ...status });
-          return { a, res, diff, files };
-        } catch (err) {
-          status[a] = "Failed";
-          onStatus?.({ ...status });
-          throw err;
-        }
-      }),
-    );
+    const jobs = new Map();
+    for (const { a, dir, wait } of worktrees) {
+      jobs.set(
+        a,
+        (async () => {
+          try {
+            let baseline = base;
+            for (const id of wait) {
+              const prior = await jobs.get(id);
+              signal?.throwIfAborted();
+              if (!prior.diff) continue;
+              if (
+                /^(?:new file mode|old mode|new mode) 120000$/m.test(prior.diff)
+              )
+                throw Error("Cannot forward symlink changes to another task.");
+              const applied = spawnSync(
+                "git",
+                ["apply", "--index", "--whitespace=nowarn"],
+                { cwd: dir, input: prior.diff, encoding: "utf8" },
+              );
+              if (applied.status !== 0)
+                throw Error(
+                  "Could not combine prerequisite " +
+                    id +
+                    ". Review its patch first.",
+                );
+              baseline = await gitIn(dir, "write-tree");
+            }
+            signal?.throwIfAborted();
+            status[a] = "Working";
+            onStatus?.({ ...status });
+            const agentAsk = ask
+              ? (spec) => ask({ ...spec, abortOnCancel: false })
+              : ask;
+            const profile = team?.[a];
+            const mode = profile && !profile.write ? "plan" : access;
+            const res = await execute(
+              profile?.a || a,
+              profile?.model ?? models[a] ?? "",
+              (profile?.instruction ? profile.instruction + "\n" : "") +
+                (profile?.task || task) +
+                "\nWork only inside: " +
+                dir,
+              [],
+              signal,
+              () => {},
+              mode === "plan" ? "review" : "code",
+              {
+                mode,
+                effort: profile?.effort,
+                cwd: dir,
+                ask: agentAsk,
+                permissionScope: permissionGuard
+                  ? { guard: permissionGuard, taskRules }
+                  : undefined,
+              },
+            );
+            if (profile && mode === "plan") {
+              status[a] = "Done";
+              onStatus?.({ ...status });
+              return { a, res, diff: "", files: [] };
+            }
+            // Include newly created files and preserve trailing spaces in patches.
+            if (access !== "plan") await gitIn(dir, "add", "-N", "--", ".");
+            const { stdout: names } = await exec(
+              "git",
+              ["diff", "--name-only", "--no-renames", "-z", baseline],
+              { cwd: dir, timeout: 20000 },
+            );
+            const allFiles = names.split("\0").filter(Boolean);
+            const files = allFiles.filter((f) => !policy().blocked(f));
+            const diffArgs = [
+              "diff",
+              "--no-ext-diff",
+              "--binary",
+              "--no-renames",
+              baseline,
+            ];
+            if (files.length !== allFiles.length)
+              diffArgs.push("--", ...files.map((f) => ":(literal)" + f));
+            const { stdout: diff } =
+              files.length === 0 && allFiles.length > 0
+                ? { stdout: "" }
+                : await exec("git", diffArgs, {
+                    cwd: dir,
+                    timeout: 20000,
+                    maxBuffer: 8 * 1024 * 1024,
+                  });
+            status[a] =
+              "Done" + (files.length ? " (" + files.length + " files)" : "");
+            onStatus?.({ ...status });
+            return { a, res, diff, files, wait };
+          } catch (err) {
+            status[a] = "Failed";
+            onStatus?.({ ...status });
+            throw err;
+          }
+        })(),
+      );
+    }
+    const settled = await Promise.allSettled(jobs.values());
 
     const ok = settled
       .filter((r) => r.status === "fulfilled")
@@ -110,7 +195,7 @@ export async function runParallel({
     const failed = settled
       .map((r, i) =>
         r.status === "rejected"
-          ? { a: agents[i], error: r.reason?.message || "Failed" }
+          ? { a: plan[i].a, error: r.reason?.message || "Failed" }
           : null,
       )
       .filter(Boolean);
@@ -122,7 +207,9 @@ export async function runParallel({
         if (access === "plan") throw Error("Plan mode cannot apply a patch.");
         if (!patch?.trim()) return;
         if (/^(?:new file mode|old mode|new mode) 120000$/m.test(patch))
-          throw Error("Refusing to apply a patch that adds or changes symlinks.");
+          throw Error(
+            "Refusing to apply a patch that adds or changes symlinks.",
+          );
         const check = spawnSync(
           "git",
           ["apply", "--check", "--whitespace=nowarn"],

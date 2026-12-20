@@ -1,3 +1,4 @@
+import { nextAction, conditionFields } from "./conditions.mjs";
 import { stageProgress } from "./progress.mjs";
 import { manualPrompt, approveEdits } from "../agents/manual.mjs";
 import { claudeRoute } from "../agents/profiles.mjs";
@@ -65,11 +66,16 @@ export async function runWorkflow({
   const taskRules = new Set();
   // Validate the entire route before sharing the first prompt.
   for (const stage of steps) {
+    conditionFields(stage);
+    if (stage === steps[0] && stage.after === "retry")
+      throw Error("Retry requires a preceding step.");
     effective(stage.a, stage.role, access);
     if (stage.custom && access === "plan" && stage.role === "code")
       throw Error("Leave Plan mode to run editing steps.");
   }
-  for (const stage of steps) {
+  const attempts = new Map();
+  for (let index = 0; index < steps.length; index++) {
+    const stage = steps[index];
     const { role, custom } = stage;
     if (custom && role === "code") {
       stream("");
@@ -141,7 +147,15 @@ export async function runWorkflow({
               })()
             : "",
         skill: custom ? custom.skill : skill,
-        custom: custom && { ...custom, outputs },
+        custom: custom && {
+          ...custom,
+          outputs,
+          instruction:
+            custom.instruction +
+            (stage.after && !["always", "ask"].includes(stage.after)
+              ? "\nEnd with a separate line TRIA_PASS if checks passed with no issues, TRIA_FAIL if issues remain, or TRIA_UNKNOWN if you could not verify."
+              : ""),
+        },
         plan: custom ? "" : plan,
         implementation: custom ? "" : implementation,
         rtk,
@@ -217,7 +231,9 @@ export async function runWorkflow({
         const rec = session.record;
         const handoffHint = rec?.objective
           ? `\nContext transferring: "${rec.objective.slice(0, 60)}"` +
-            (rec.filesChanged?.length ? ` · ${rec.filesChanged.length} changed files` : "") +
+            (rec.filesChanged?.length
+              ? ` · ${rec.filesChanged.length} changed files`
+              : "") +
             ` · mode: ${access}`
           : `\nPreserving mode: ${access}`;
         const choice = await ask({
@@ -267,6 +283,10 @@ export async function runWorkflow({
         discard(inputs.filter((x) => !files.includes(x)));
       }
     }
+    if (skipped && stage.after && stage.after !== "always") {
+      onNotice?.("Workflow stopped", "Skipped a required decision step.");
+      return false;
+    }
     if (skipped) continue;
     const key = r._key;
     delete r._key;
@@ -302,6 +322,36 @@ export async function runWorkflow({
       if (decision !== "approve") return false;
     }
     if (role === "code") implementation = r.text;
+    if (custom && stage.after) {
+      const action = await nextAction(stage.after, r.text, ask);
+      if (action === "stop") {
+        onNotice?.(
+          "Workflow stopped",
+          custom.label + " · condition met or stopped by user",
+        );
+        return true;
+      }
+      if (action === "skip") {
+        index++;
+        onNotice?.("Skipped next step", custom.label);
+      }
+      if (action === "retry") {
+        const count = (attempts.get(index) || 0) + 1;
+        if (count > stage.retries) {
+          onNotice?.(
+            "Retry limit reached",
+            "Issues remain. No more steps will run.",
+          );
+          return false;
+        }
+        attempts.set(index, count);
+        onNotice?.(
+          "Retry " + count + "/" + stage.retries,
+          "Repeating the previous step and this check.",
+        );
+        index -= 2;
+      }
+    }
   }
   return true;
 }

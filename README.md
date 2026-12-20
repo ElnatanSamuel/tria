@@ -6,20 +6,23 @@ Run **Codex, Claude Code, Gemini CLI, and Antigravity** in one terminal. Switch 
 
 **Public beta · macOS and Linux · Node.js 22+**
 
-[Install](#install) · [Parallel](#compare-solutions-with-parallel) · [Workflows](#build-a-repeatable-workflow) · [Shortcuts](#terminal-controls) · [Usage guide](docs/usage.md)
+[Install](#install) · [Agents](#specialist-agents) · [Parallel](#parallel-tasks) · [Workflows](#build-a-repeatable-workflow) · [Shortcuts](#terminal-controls) · [Usage guide](docs/usage.md)
 
 ## Choose how to work
 
 | Goal | Try this in Tria | What happens |
 | --- | --- | --- |
+| Check release risks | `/senior-qa Test the login changes` | Inspect changes, run permitted checks and report gaps. |
 | Get a second opinion | `/agent` | Switch providers and carry recent context into the next turn. |
 | Have one agent plan, another implement, and a third review | `/workflow Fix the failing login test` | Each stage builds on the previous result. You approve the plan before coding. |
-| Compare independent fixes | `/parallel Fix the failing login test` | Each agent starts from the same Git commit. Review their results and choose one patch or discard them all. |
+| Run different tasks at once | `/parallel` | Choose a harness, model and supported effort per task. Review each patch separately. |
 | Reuse an audit and repair process | `/workflow new` | Choose **Audit → Fix**, configure the steps, and save your own slash command. |
 
 Tria runs locally and uses the coding CLIs you sign in to. Each provider's permissions, billing, usage limits, and data policies still apply.
 
 ## Install
+
+**Platform support** — macOS is the main tested platform. Linux is targeted by CI, with release verification still pending. Native Windows is unsupported. WSL is unverified. Built-in microphone dictation and clipboard image capture require macOS. On Linux, use `/attach` with a file path.
 
 You need [Node.js 22 or later](https://nodejs.org/) with npm. Parallel and Git checkpoints also require Git.
 
@@ -59,18 +62,35 @@ export PATH="$HOME/.local/bin:$PATH"
 
 **Each launch opens a fresh chat.** Your agent, model, effort, and permission mode are saved per project. Full Access expires after one task. Custom Gateway requires explicit selection.
 
-## Compare solutions with Parallel
+## Specialist agents
 
-Press **Tab** and choose **/parallel**. You can also find it in the **/** picker, **/tools**, and **/workflow** menus. Enter a task when prompted, or send it directly.
+Open **`/agents`**, select **Senior QA**, type what you want checked and press Enter. You can also type the command directly.
 
 ```text
-/parallel Fix the failing login test and explain why it failed
+/senior-qa Check the current diff, run the login tests and report any release blockers.
 ```
 
-1. **Choose permissions.** If you're in Manual, choose **Plan** for independent reviews or **Accept edits** for proposed patches. This choice applies only to this run. Parallel cannot pause for every individual edit.
-2. **Check the lineup.** Tria lists up to three compatible installed agents and their models before you confirm. Custom Gateway is excluded. Each agent uses its own quota.
-3. **Compare the results.** Agents run concurrently in separate temporary Git worktrees. In an editing run, choose one patch to apply to your working tree or discard all patches. Plan runs are review-only.
-4. **Verify the change.** Check `/diff` and run your project's tests before committing.
+A **harness** is the CLI running the tools, such as Claude Code or Codex. A **model** generates the response. An **agent** is a reusable role with instructions and permissions. Use `/harness` (also `/agent`) and `/models` to choose the defaults.
+
+- **Read-only** profiles include `/senior-qa`, `/architect` and `/reviewer`. Use Manual mode for QA if you want to approve test commands when supported. Plan mode may prevent test execution. Tests can create files or have other side effects, so inspect commands before approving.
+- **Editing** profiles include `/senior-engineer`, `/frontend-dev`, `/backend-dev` and `/docs-writer`. Editing requires confirmation and follows the current mode.
+- **Create your own** with `/agents new`. Enter a command name and instructions, then choose **Save agent**. New profiles start read-only. Under **Manage agents** you can pin a harness, model and supported effort, attach a skill, duplicate a profile or export it. Export pins the resolved model selection.
+- **Reuse across projects** with the shared library in `~/.tria-cli/agents.json`. Project notes apply to direct and Parallel runs and stay out of exports. Existing skills and workflows take priority over matching profile names.
+- **Chain specialists** with `/workflow new` → **Blank workflow** → **Add step**. Choose Senior QA, then Senior Engineer to hand findings to a fixer. Each step saves a copy of the selected profile and model. Later profile edits leave saved workflows unchanged.
+- **Compare specialists** with **Compare two agents in Parallel** in `/agents` or `/parallel @senior-qa @reviewer Check release risks`. Use up to three distinct profiles, even with the same CLI. Parallel checks committed code only and excludes Custom Gateway.
+
+## Parallel tasks
+
+Open **`/parallel`** from the slash menu, Tools or Workflows. You can also start with `/parallel Refactor src/login.ts` to prefill the first task.
+
+1. Enter a task, then pick the harness, model and effort where supported. Start with `@senior-qa` to reuse its settings or override them for this run.
+2. The first task stays in draft. Choose **Add another task**. Review becomes available after two tasks. Try “Update README.md” and “Add validation in src/login.ts”. You can reuse the same harness with different models.
+3. Select a task to change its files, folders or workload. **Review and run** shows which tasks will wait. Here the README update can run alongside the refactor. Validation waits and gets a copy of the refactor’s patch.
+4. Confirm permissions, then explicitly select **Start**. In Manual, choose Plan or allow edits in temporary worktrees for this run. Review each resulting patch separately. Skipping a prerequisite also skips patches that depend on it.
+
+**Scheduling is an estimate.** Tria extracts paths from task text. Three or more detected paths or words like “refactor” and “migrate” suggest a heavy task. Overlapping writes go heaviest first, with ties in entry order. Set project-relative paths explicitly for shared files or folders. Scopes guide scheduling and do not restrict file access. Unexpected overlaps trigger a warning when applying a second patch. Git checks each patch before application. Review `/diff` and run tests afterward.
+
+**Compare the same task** with `/parallel @senior-qa @reviewer Check release readiness`. Each profile uses its pinned settings or your current selection. Change them under `/agents` → **Manage agents** → **Harness / model / effort**. Comparison lets you choose at most one patch.
 
 **Parallel starts from the current Git commit.** Your repository needs at least one commit. Uncommitted edits, untracked files, and local dependencies outside Git won't be copied into the worktrees. A worktree separates file changes but does not sandbox commands.
 
@@ -89,6 +109,12 @@ Create a reusable command in three steps.
 ```
 
 The audit passes its findings to the fixer. Tria asks before starting an editing step. Use `/workflows` to edit, duplicate, rename, or delete saved workflows. Changes to these definitions apply across projects. Referenced skills must be installed in the current project or your home skill directories.
+
+### Conditional steps
+
+For a ready-made loop choose **`/workflow new` → Audit → Fix → Verify**. A clean audit ends the workflow. If the audit finds issues, approve the fix and let the verifier check it. Remaining issues trigger one more fix and verification with a fresh edit approval.
+
+Select a step and choose **After step** to stop on a clean or failing verdict, skip the next step, ask for a decision, or repeat the preceding step and check up to three extra times. Conditions use the agent’s reported verdict. If the verdict is missing or unclear, Tria asks you. Provider errors do not count as failed tests.
 
 To share a definition, run these commands in your shell from the relevant project folders.
 

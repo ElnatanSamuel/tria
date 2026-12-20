@@ -250,7 +250,7 @@ test("slash picker opens immediately, filters, wraps, and excludes settings", ()
   assert.deepEqual(names.slice(0, 2), ["agent", "models"]);
   assert.equal(moveSelection(0, -1, names.length), names.length - 1);
   assert.equal(moveSelection(names.length - 1, 1, names.length), 0);
-  assert.deepEqual(slashMatches("/age", commands), ["agent"]);
+  assert.deepEqual(slashMatches("/age", commands), ["agent", "agents"]);
   assert.deepEqual(slashMatches("/rev", commands, ["review-pr"]), ["review-pr"]);
   for (const text of ["hello", "/plan something", "/tmp/file.png", "/unknown"])
     assert.deepEqual(slashMatches(text, commands), []);
@@ -481,6 +481,23 @@ test("parallel runs agents in isolated git worktrees and cleans up", async () =>
     res.apply(res.ok[0].diff);
     assert.equal(fs.readFileSync(path.join(cwd,"extra.txt"),"utf8"),"new file  \n");
     assert.equal(fs.readFileSync(path.join(cwd, "app.txt"), "utf8"), "claude\n");
+    const reviews = await runParallel({
+      cwd, task: "Check", access: "edits", agents: ["qa", "audit"],
+      team: {
+        qa: {a:"codex",model:"small",instruction:"Test",write:false},
+        audit: {a:"codex",model:"large",instruction:"Review",write:false},
+      },
+      signal: new AbortController().signal,
+      execute: async (a, model, prompt, f, sig, st, role, opts) => {
+        assert.equal(a,"codex");
+        assert.equal(opts.mode,"plan");
+        assert.equal(role,"review");
+        assert.ok(prompt.startsWith(model === "small" ? "Test" : "Review"));
+        fs.writeFileSync(path.join(opts.cwd,"app.txt"),"unexpected");
+        return {text:model};
+      },
+    });
+    assert.deepEqual(reviews.ok.map(r => [r.a,r.res.text,r.diff]), [["qa","small",""],["audit","large",""]]);
     const plan = await runParallel({
       task: "Inspect app.txt",
       agents: ["codex"],
@@ -611,4 +628,49 @@ test("audit security guards strip secrets, block ignored reads/links, and harden
     fs.rmSync(secretLink, { force: true });
     fs.rmSync(secretFile, { force: true });
   }
+});
+
+test("Parallel schedules heavy overlapping jobs first and transfers incremental patches", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "tria-schedule-"));
+  const git = (...args) => execFileSync("git", args, {cwd,encoding:"utf8"});
+  try {
+    git("init","-q");
+    fs.mkdirSync(path.join(cwd,"src"));
+    const file = "src/work.txt";
+    fs.writeFileSync(path.join(cwd,file),"base\n");
+    git("add",".");
+    git("-c","user.email=test@example.org","-c","user.name=Test","commit","-qm","init");
+    const team = {
+      light:{a:"claude",task:"finish",instruction:"",paths:[file],write:true,weight:0,model:"model2",effort:"high"},
+      heavy:{a:"codex",task:"start",instruction:"",paths:["src"],write:true,weight:2,model:"model1"},
+      docs:{a:"codex",task:"docs",instruction:"",paths:["README.md"],write:true,weight:1},
+    };
+    const started=[];
+    const result = await runParallel({
+      task:"batch",team,agents:Object.keys(team),access:"edits",cwd,
+      signal:new AbortController().signal,
+      execute:async(a,m,p,f,sig,st,role,opts)=>{
+        const job=p.trim().split("\n")[0];
+        started.push(job);
+        const target=path.join(opts.cwd,file);
+        if(job==="finish"){
+          assert.equal(a,"claude");
+          assert.equal(m,"model2");
+          assert.equal(opts.effort,"high");
+          assert.equal(fs.readFileSync(target,"utf8"),"start\n");
+        }
+        if(job==="docs")fs.writeFileSync(path.join(opts.cwd,"README.md"),"docs\n");
+        else fs.writeFileSync(target,job+"\n");
+        return {text:job};
+      },
+    });
+    assert.deepEqual(result.failed,[]);
+    assert.deepEqual(started,["start","docs","finish"]);
+    assert.deepEqual(result.ok[2].wait,["heavy"]);
+    assert.match(result.ok[2].diff,/-start/);
+    assert.equal(fs.readFileSync(path.join(cwd,file),"utf8"),"base\n");
+    for(const r of result.ok)result.apply(r.diff);
+    assert.equal(fs.readFileSync(path.join(cwd,file),"utf8"),"finish\n");
+    assert.equal(fs.readFileSync(path.join(cwd,"README.md"),"utf8"),"docs\n");
+  } finally {fs.rmSync(cwd,{recursive:true,force:true})}
 });
