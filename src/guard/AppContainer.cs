@@ -22,7 +22,9 @@ class Guard {
     [StructLayout(LayoutKind.Sequential)]
     struct ProcessInfo {public IntPtr process, thread; public int pid, tid;}
     [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
-    static extern int DeriveAppContainerSidFromAppContainerName(string name,out IntPtr sid);
+    static extern int CreateAppContainerProfile(string name,string display,string description,IntPtr caps,int count,out IntPtr sid);
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern int DeleteAppContainerProfile(string name);
     [DllImport("kernel32.dll",SetLastError=true)]
     static extern bool InitializeProcThreadAttributeList(IntPtr list,int count,int flags,ref IntPtr size);
     [DllImport("kernel32.dll",SetLastError=true)]
@@ -50,9 +52,12 @@ class Guard {
         return s.Append('\\',2*n).Append('"').ToString();
     }
     static int Main(string[] args){
+        string name="Tria.Read."+Guid.NewGuid().ToString("N");
+        bool created=false;
         try {
             var caps=new Caps();
-            Marshal.ThrowExceptionForHR(DeriveAppContainerSidFromAppContainerName("Tria.Read."+Guid.NewGuid().ToString("N"),out caps.sid));
+            Marshal.ThrowExceptionForHR(CreateAppContainerProfile(name,name,"Tria read-only task",IntPtr.Zero,0,out caps.sid));
+            created=true;
             var sid=new SecurityIdentifier(caps.sid);
             string root=args[0];
             Grant(root,sid,FileSystemRights.ReadAndExecute);
@@ -78,9 +83,11 @@ class Guard {
             var line=new StringBuilder();
             for(int i=1;i<args.Length;i++){if(i>1)line.Append(' ');line.Append(Quote(args[i]));}
             ProcessInfo child;
+            if(!File.Exists(args[1])) throw new FileNotFoundException("Missing restricted executable",args[1]);
             Check(CreateProcessW(args[1],line,IntPtr.Zero,IntPtr.Zero,true,0x08080000,IntPtr.Zero,Environment.CurrentDirectory,ref info,out child));
             WaitForSingleObject(child.process,0xffffffff);
             int code;Check(GetExitCodeProcess(child.process,out code));return code;
-        } catch(Exception e){Console.Error.WriteLine("AppContainer read-only launch failed: "+e.Message);return 125;}
+        } catch(Exception e){Console.Error.WriteLine("AppContainer read-only launch failed: "+e);return 125;}
+        finally { if(created) DeleteAppContainerProfile(name); }
     }
 }
