@@ -7,6 +7,7 @@ import { mcp, mcpArgs } from "../core/tools.mjs";
 import { selectEffort } from "./effort.mjs";
 import { effortLabel, savedEffort } from "../agents/effort.mjs";
 import { effortKey } from "../agents/effort.mjs";
+import { desktopText, desktopFile } from "../core/desktop.mjs";
 import { copyText, copyToClipboard, mouseMode, enterChat, leaveChat } from "./clipboard.mjs";
 import { doctor, testMcp, advice } from "../core/diagnostics.mjs";
 import { updateInstall } from "../core/update.mjs";
@@ -581,7 +582,7 @@ function App() {
     queue(rest);
   }
   function pasteText() {
-    if (process.platform !== "darwin") return "";
+    if (process.platform !== "darwin") return desktopText();
     try {
       return execFileSync("/usr/bin/pbpaste", {
         encoding: "utf8",
@@ -610,19 +611,19 @@ function App() {
     const choices = [
       { id: "en", label: "Whisper · English", engine: "whisper" },
       { id: "am", label: "Whisper · አማርኛ (Amharic)", engine: "whisper" },
-      { id: "apple", label: "Apple · Mac system language", engine: "apple" },
+      ...(process.platform==="darwin"?[{ id: "apple", label: "Apple · Mac system language", engine: "apple" }]:[]),
     ];
     const selected =
-      db.voiceEngine === "apple"
+      process.platform==="darwin" && db.voiceEngine === "apple"
         ? "apple"
         : db.voiceLanguage ||
           process.env.TRIA_WHISPER_LANGUAGE ||
-          (whisperConfig() ? "en" : "apple");
+          (whisperConfig() || process.platform!=="darwin" ? "en" : "apple");
     const available = (choice) =>
       choice.engine === "apple" || !!whisperConfig(choice.id);
     const apply = (choice) => {
       if (!choice)
-        return add("Dictation", "Choose /voice am, /voice en or /voice apple.");
+        return add("Dictation", "Choose "+choices.map(c=>"/voice "+c.id).join(" or "));
       if (!available(choice))
         return add(
           "Whisper",
@@ -651,15 +652,9 @@ function App() {
   function attachments() {
     const choices = [
       ["Choose image or audio from files…", pickFile],
-      ...(process.platform === "darwin"
-        ? [
-            ["Transcribe microphone · Ctrl+R", toggleRecording],
-            ["Dictation language and engine…", () => voiceMenu()],
-          ]
-        : []),
-      ...(process.platform === "darwin"
-        ? [["Paste image from clipboard", () => pasteImage()]]
-        : []),
+      ["Transcribe microphone · Ctrl+R", toggleRecording],
+      ["Dictation language and engine…", () => voiceMenu()],
+      ["Paste image from clipboard", () => pasteImage()],
       ...files.map(({ f }, i) => [
         "Remove " + (i + 1) + " · " + path.basename(f),
         () => removeFile(i),
@@ -686,7 +681,10 @@ function App() {
   async function pickFile() {
     if (process.platform !== "darwin") {
       try {
-        const file = await ask({
+        let picked;
+        try {picked=desktopFile()} catch {}
+        if(picked==="")return;
+        const file = picked ?? await ask({
           title: "Image or audio file path",
           free: true,
         });
@@ -959,7 +957,7 @@ function App() {
               "RTK",
               rtk
                 ? await run("rtk", ["gain"])
-                : "Run tria --rtk in your shell.",
+                : process.platform==="darwin"?"Run tria --rtk in your shell.":"Optional RTK is not installed.",
             ];
           if (cmd === "/usage") {
             const lines = [usageLine(db.sessions, size.cols)];
@@ -2329,9 +2327,7 @@ function App() {
                     onPasteCommand={
                       busy
                         ? pasteText
-                        : process.platform === "darwin"
-                          ? () => pasteImage(true)
-                          : undefined
+                        : () => pasteImage(true)
                     }
                     onMediaPath={
                       !busy
@@ -2430,7 +2426,8 @@ function App() {
     </Box>
   );
 }
-if (process.argv[2] === "--rtk")
+if (process.argv[2] === "--rtk" && process.platform!=="darwin") console.error("Automatic RTK installation is available on macOS only.");
+else if (process.argv[2] === "--rtk")
   execFileSync(
     "sh",
     [fileURLToPath(new URL("../../setup-rtk.sh", import.meta.url))],
@@ -2443,7 +2440,7 @@ else if (process.argv[2] === "workflow" && process.argv[3] === "export") {
   const file = process.argv[4];
   if (!file) throw Error("Use: tria workflow import ./file.json");
   const parsed = parseWorkflowImport(readDoc(file, 128000), agents);
-  if (!validName(parsed.name, skills()) || specialists[parsed.name])
+  if (!validName(parsed.name, skills()) || Object.hasOwn(library.flows,parsed.name))
     throw Error("Workflow name conflicts with a command, agent or skill: " + parsed.name);
   console.log(
     parsed.steps

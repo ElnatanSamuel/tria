@@ -53,9 +53,9 @@ export function policy() {
   const blocked = (f) => {
     const abs = path.resolve(f);
     for (const base of cwd === realCwd ? [cwd] : [cwd, realCwd]) {
-      const rel = path.relative(base, abs);
+      const rel = path.relative(base, abs).split(path.sep).join("/");
       if (!rel) return false;
-      if (!rel.startsWith("../") && rel !== "..") return matcher.ignores(rel);
+      if (!path.isAbsolute(rel) && !rel.startsWith("../") && rel !== "..") return matcher.ignores(rel);
     }
     const normalized = abs
       .slice(path.parse(abs).root.length)

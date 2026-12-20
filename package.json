@@ -3,8 +3,8 @@
   "version": "0.8.0-beta.2",
   "description": "A terminal workspace for coding agents",
   "scripts": {
-    "build": "rm -rf dist && mkdir -p dist/ui dist/agents dist/core && esbuild src/ui/*.jsx --outdir=dist/ui --out-extension:.js=.mjs --platform=node --format=esm && cp src/ui/*.mjs dist/ui/ && cp src/agents/*.mjs dist/agents/ && cp src/core/*.mjs dist/core/ && (sh src/voice/build.sh || echo 'Dictation unavailable. Check Swift build output.' >&2)",
-    "test": "npm run build && node --test tests/tests.mjs tests/interaction.test.mjs",
+    "build": "node src/build.mjs",
+    "test": "npm run build && node tests/run.mjs",
     "format": "prettier --write \"src/**/*.jsx\" \"src/**/*.mjs\" \"tests/**/*.mjs\""
   },
   "keywords": [],

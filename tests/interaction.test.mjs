@@ -1,5 +1,6 @@
 import "./test-sandbox.mjs";
 import test from "node:test";
+const unixTest = process.platform === "win32" ? test.skip : test;
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -139,7 +140,7 @@ test("question cancellation prevents the next workflow stage", async () => {
   await assert.rejects(runWorkflow(f), /Cancelled/);
   assert.equal(f.session.turns.length, 0);
 });
-test("live stdio handshake with fixture processes", async () => {
+unixTest("live stdio handshake with fixture processes", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-rpc-")),
     old = process.env.PATH;
   try {
@@ -255,7 +256,7 @@ test("workflow detects rate limits and lets user switch agent or skip stage", as
   );
 });
 
-test("Antigravity streams paths, commands and local edits before the result", async () => {
+unixTest("Antigravity streams paths, commands and local edits before the result", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-tools-"));
   const old = process.env.PATH;
   const events = [];
@@ -384,7 +385,7 @@ test("editor links encode paths without changing the displayed name", async () =
   }
 });
 
-test("Claude, Free, Gemini and Codex emit a named diff before the final response", async () => {
+unixTest("Claude, Free, Gemini and Codex emit a named diff before the final response", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-diffs-"));
   const old = process.env.PATH,
     gateway = process.env.ANTHROPIC_BASE_URL;
@@ -606,7 +607,7 @@ test("plain json fences do not trigger manual edit prompts and inspect guards pa
   const old = process.cwd();
   try {
     fs.mkdirSync(real);
-    fs.symlinkSync(real, link);
+    fs.symlinkSync(real, link, process.platform === "win32" ? "junction" : "dir");
     fs.writeFileSync(path.join(real, "ok.txt"), "hello");
     process.chdir(link);
     assert.equal(inspect("ok.txt"), "hello");
@@ -1033,7 +1034,7 @@ test("stage activity stays out of handoffs and doesn't add provider calls", asyn
   );
 });
 
-test("Claude workflow events show nested file reads once and keep the final answer clean", async () => {
+unixTest("Claude workflow events show nested file reads once and keep the final answer clean", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-claude-progress-")),
     old = process.env.PATH;
   const events = [
@@ -1333,7 +1334,7 @@ test("workflows migrate across project folders without sharing chat or losing co
   }
 });
 
-test("voice helper inserts a draft only after finish and discards cancelled speech", async () => {
+unixTest("voice helper inserts a draft only after finish and discards cancelled speech", async () => {
   const { dictate, appendTranscript } = await import("../src/ui/dictation.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-voice-"));
   try {
@@ -1444,7 +1445,7 @@ test("read search accepts quoted arguments and rejects shell operations", async 
     assert.equal(readCommand(cmd), false, cmd);
 });
 
-test("Whisper passes paths as separate arguments and normalizes the transcript", async () => {
+unixTest("Whisper passes paths as separate arguments and normalizes the transcript", async () => {
   const { transcribeWav } = await import("../src/ui/whisper.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria local voice "));
   try {
@@ -1520,7 +1521,7 @@ test("live Whisper bounds preview work and keeps the entire recording for the dr
   }
 });
 
-test("Amharic selects multilingual Whisper for live and final text", async () => {
+unixTest("Amharic selects multilingual Whisper for live and final text", async () => {
   const { whisperConfig, transcribeWav } =
     await import("../src/ui/whisper.mjs");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tria-am-"));
@@ -1564,7 +1565,7 @@ exit 1
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
-test("Apple inline transcription delivers levels, drafts and the final text separately", async () => {
+unixTest("Apple inline transcription delivers levels, drafts and the final text separately", async () => {
   const { dictate } = await import("../src/ui/dictation.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-apple-"));
   try {

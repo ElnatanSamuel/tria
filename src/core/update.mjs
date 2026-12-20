@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 export async function updateInstall(arg, ask) {
+  const win = process.platform === "win32";
+  const installer = win ? "install.mjs" : "install.sh";
   const home = fileURLToPath(new URL("../../", import.meta.url));
   const origin = path.join(home, ".source-dir");
   const source =
@@ -14,12 +16,12 @@ export async function updateInstall(arg, ask) {
   const pkg = JSON.parse(
     fs.readFileSync(path.join(dir, "package.json"), "utf8"),
   );
-  if (pkg.name !== "tria" || !fs.existsSync(path.join(dir, "install.sh")))
+  if (pkg.name !== "tria" || !fs.existsSync(path.join(dir, installer)))
     throw Error("Choose an extracted Tria release.");
   if (
     (await ask({
       title:
-        "Build and run install.sh from " +
+        "Build and run " + installer + " from " +
         dir +
         " · " +
         pkg.version +
@@ -28,7 +30,7 @@ export async function updateInstall(arg, ask) {
     })) !== 1
   )
     return "Cancelled.";
-  await promisify(execFile)("sh", ["./install.sh"], {
+  await promisify(execFile)(win ? process.execPath : "sh", [installer], {
     cwd: dir,
     env: {
       ...process.env,

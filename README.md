@@ -4,7 +4,7 @@
 
 Run **Codex, Claude Code, Gemini CLI, and Antigravity** in one terminal. Switch agents during a conversation, pass work from one agent to the next, or compare several solutions to the same problem.
 
-**Public beta · macOS and Linux · Node.js 22+**
+**Public beta · macOS, Linux and Windows preview · Node.js 22+**
 
 [Install](#install) · [Agents](#specialist-agents) · [Parallel](#parallel-tasks) · [Workflows](#build-a-repeatable-workflow) · [Shortcuts](#terminal-controls) · [Usage guide](docs/usage.md)
 
@@ -22,25 +22,25 @@ Tria runs locally and uses the coding CLIs you sign in to. Each provider's permi
 
 ## Install
 
-**Platform support** — macOS is the main tested platform. Linux is targeted by CI, with release verification still pending. Native Windows is unsupported. WSL is unverified. Built-in microphone dictation and clipboard image capture require macOS. On Linux, use `/attach` with a file path.
-
-You need [Node.js 22 or later](https://nodejs.org/) with npm. Parallel and Git checkpoints also require Git.
-
-Run these commands from the extracted release or repository folder.
+Install [Node.js 22 or later](https://nodejs.org/) with npm and Git. Open the extracted project in a terminal. The same command runs on macOS, Linux and native Windows.
 
 ```sh
-node --version
-sh install.sh
+node install.mjs
 ```
 
-The installer builds Tria, runs the tests, and creates `~/.local/bin/tria`. It also installs [Noto Serif Ethiopic](src/fonts/OFL.txt) for your account and adds Ethiopic fallback fonts to existing VS Code user settings. To skip font setup, use `TRIA_FONTS=0 sh install.sh` instead.
+Reopen your terminal, go to a trusted project and run `tria`. Use `/doctor` to check providers and optional tools. Sign in to at least one supported coding CLI.
 
-Open a trusted project folder and launch Tria.
+| Platform | Launcher | Desktop integration |
+| --- | --- | --- |
+| macOS | `~/.local/bin/tria` | Native file picker, clipboard and Apple dictation. Build the microphone helper with Xcode Command Line Tools. |
+| Linux | `~/.local/bin/tria` | Use wl-clipboard on Wayland or xclip on X11. Zenity or KDialog enables a file picker. |
+| Windows preview | `%LOCALAPPDATA%\Tria\bin\tria.cmd` | Use Windows Terminal and Windows PowerShell. The installer adds the launcher directory to your user PATH. Use `node install.mjs --no-path` to skip that step. |
 
-```sh
-cd /path/to/your/project
-~/.local/bin/tria
-```
+On Windows you can launch immediately from PowerShell with `& "$env:LOCALAPPDATA\Tria\bin\tria.cmd"`. On Linux without desktop utilities use `/attach` followed by a file path. Use native Windows executables or standard global npm installations of the coding CLIs. Arbitrary batch wrappers are unsupported.
+
+The installer builds a staged copy and tests it before switching the launcher. It installs [Noto Serif Ethiopic](src/fonts/OFL.txt) for your account and adds fallback fonts to existing VS Code user settings unless `TRIA_FONTS=0` is set. The original `sh install.sh` command still works on macOS and Linux.
+
+**Verification status** — macOS has local test coverage. Linux and Windows have CI jobs pending native verification for this preview. Windows runs the portable test suite because older fixtures use Unix shells. Provider availability, tool restrictions and microphone access vary by OS. The extra macOS project write guard does not run on Linux or Windows.
 
 <details>
 <summary>Use the shorter <code>tria</code> command</summary>
@@ -156,7 +156,7 @@ A workflow can display **read step** beside your selected mode. Direct edits sta
 | **Ctrl+T** | Expand activity and inline diffs. |
 | **Ctrl+O** then **Ctrl+E** | Toggle the session files pane and open the selected file. With an empty prompt, use **Ctrl+↑/↓** to change files. |
 | **Ctrl+A** | Attach or remove media. Backspace on an empty draft removes the last attachment. |
-| **Ctrl+R** | Start or finish dictation on macOS. |
+| **Ctrl+R** | Start or finish dictation after voice setup. |
 | **Ctrl+K** or `/tasks` | Inspect running tasks and stop an agent or background check. |
 | **Esc** or `/stop` | Stop the current turn and pause the queue. Existing changes stay on disk. |
 | **Ctrl+X** or `/next` | Stop the current turn and start the next queued prompt. |
@@ -175,12 +175,14 @@ A workflow can display **read step** beside your selected mode. Direct edits sta
 ## Optional setup
 
 <details>
-<summary>Dictation on macOS · Apple, English Whisper, and አማርኛ</summary>
+<summary>Dictation · English, አማርኛ and Apple speech recognition</summary>
 
-Install with the Swift compiler available and allow microphone access. Choose an engine with `/voice`. Press **Ctrl+R** to start, then **Ctrl+R** or **Enter** to append the transcript to your draft. **Esc** discards the recording. Review the text before sending.
+Allow microphone access. On Windows and Linux install FFmpeg and whisper-cli on PATH and provide a local model. These optional tools and weights are separate downloads. Windows uses the first DirectShow audio input. Set `TRIA_MIC` to the device name to override it. Linux uses PulseAudio by default, or set `TRIA_MIC=alsa:default` for ALSA. On macOS install with the Swift compiler available.
+
+Choose an engine with `/voice`. Press **Ctrl+R** to start, then **Ctrl+R** or **Enter** to append the transcript to your draft. **Esc** discards the recording. Review the text before sending.
 
 - `/voice apple` uses Apple's on-device recognizer in the Mac system language. It needs Speech Recognition permission and stops after 55 seconds.
-- `/voice en` uses local Whisper. Install `whisper-cpp` with Homebrew and place the [English small model](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small.en-q5_1.bin) in `~/.tria-cli/voice/`.
+- `/voice en` uses local Whisper. On macOS install `whisper-cpp` with Homebrew. On all platforms place the [English small model](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small.en-q5_1.bin) in `~/.tria-cli/voice/`.
 - `/voice am` uses a local Amharic model. Download the pinned [Amharic Whisper Tiny weights](https://huggingface.co/b1n1yam/shook-tiny-amharic-stage2-polish/tree/4dc4d84b222a99a21ce71b5d9c41238df4c5d2e3) and [multilingual Whisper model](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small-q5_1.bin). From the repository, run the converter with the downloaded files.
 
 ```sh
@@ -213,7 +215,7 @@ Whisper recordings are limited to two minutes. For custom paths, set `TRIA_WHISP
 
 **Update** with `/update /path/to/extracted-release` from a trusted release folder. Restart Tria afterward.
 
-**Uninstall** by removing `~/.local/bin/tria` and `~/.local/share/tria-terminal`. Your chat data, provider installations, fonts, editor preferences, and RTK settings remain.
+**Uninstall** on Windows by removing the managed Tria releases and launcher under `%LOCALAPPDATA%\Tria` and its `bin` entry from your user PATH. On macOS and Linux remove `~/.local/bin/tria` and `~/.local/share/tria-terminal`. Your chat data, provider installations, fonts, editor preferences, and RTK settings remain.
 
 ## Development
 

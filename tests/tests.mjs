@@ -1,5 +1,6 @@
 import "./test-sandbox.mjs";
 import test from "node:test";
+const unixTest = process.platform === "win32" ? test.skip : test;
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -21,7 +22,7 @@ test("attachment adapters and model flags", () => {
   for (const a of ["gemini", "agy"])
     assert.match(request(a, "", "test", [audio])[1], /read_file/);
 });
-test("stream parsers, native quota reports and usage", async () => {
+unixTest("stream parsers, native quota reports and usage", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-test-")),
     old = process.env.PATH;
   process.env.PATH = dir + ":" + old;
@@ -136,10 +137,10 @@ test("excluded files and symlinks stay out of the project tree and document read
     fs.mkdirSync("private");
     fs.writeFileSync("private/test.md", "hidden");
     fs.writeFileSync(".env", "hidden");
-    fs.symlinkSync("private/test.md", "link.md");
+    if(process.platform!=="win32") fs.symlinkSync("private/test.md", "link.md");
     exclude("private/");
     assert.throws(() => readDoc("private/test.md"));
-    assert.throws(() => policy().assert("link.md"));
+    if(process.platform!=="win32") assert.throws(() => policy().assert("link.md"));
     assert.doesNotMatch(tree(), /private|\.env|link.md/);
   } finally {
     process.chdir(old);
@@ -179,6 +180,7 @@ test("checkpoint preserves worktree and index without touching untracked files",
   const write = (s) => fs.writeFileSync(path.join(cwd, "file"), s);
   try {
     git("init", "-q");
+    git("config","core.autocrlf","false");
     git("config", "user.email", "test@example.org");
     git("config", "user.name", "Test");
     write("base");
@@ -257,7 +259,7 @@ test("slash picker opens immediately, filters, wraps, and excludes settings", ()
 });
 import { detect, installProvider } from "../src/agents/providers.mjs";
 import { usageLine } from "../src/core/usage.mjs";
-test("one installed provider is enough for detection", () => {
+unixTest("one installed provider is enough for detection", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-cli-"));
   try {
     assert.equal(detect("codex", dir), false);
@@ -454,6 +456,7 @@ test("parallel runs agents in isolated git worktrees and cleans up", async () =>
     execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   try {
     git("init", "-q");
+    git("config","core.autocrlf","false");
     git("config", "user.email", "test@example.org");
     git("config", "user.name", "Test");
     fs.writeFileSync(path.join(cwd, "app.txt"), "base\n");
@@ -620,10 +623,10 @@ test("audit security guards strip secrets, block ignored reads/links, and harden
   const secretFile = path.join(process.cwd(), ".env");
   const secretLink = path.join(process.cwd(), "env-link.txt");
   fs.writeFileSync(secretFile, "SECRET=1\n");
-  fs.symlinkSync(secretFile, secretLink);
+  if(process.platform!=="win32") fs.symlinkSync(secretFile, secretLink);
   try {
     assert.equal(existingFile(secretFile), undefined);
-    assert.equal(existingFile(secretLink), undefined);
+    if(process.platform!=="win32") assert.equal(existingFile(secretLink), undefined);
   } finally {
     fs.rmSync(secretLink, { force: true });
     fs.rmSync(secretFile, { force: true });
@@ -635,6 +638,7 @@ test("Parallel schedules heavy overlapping jobs first and transfers incremental 
   const git = (...args) => execFileSync("git", args, {cwd,encoding:"utf8"});
   try {
     git("init","-q");
+    git("config","core.autocrlf","false");
     fs.mkdirSync(path.join(cwd,"src"));
     const file = "src/work.txt";
     fs.writeFileSync(path.join(cwd,file),"base\n");

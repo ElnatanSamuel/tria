@@ -1,12 +1,14 @@
 name: Test
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
   test:
+    timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -18,3 +20,17 @@ jobs:
       - run: npm test
         env:
           ANTHROPIC_BASE_URL: https://example.invalid
+      - name: Verify native Windows installer and launcher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TRIA_FONTS: "0"
+        run: |
+          node install.mjs --no-path
+          if ($LASTEXITCODE -ne 0) { throw "Installation failed" }
+          & "$env:LOCALAPPDATA\Tria\bin\tria.cmd" --version
+      - name: Verify Unix installer and launcher
+        if: runner.os != 'Windows'
+        run: |
+          TRIA_FONTS=0 node install.mjs
+          ~/.local/bin/tria --version

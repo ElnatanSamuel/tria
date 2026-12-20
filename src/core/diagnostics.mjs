@@ -1,14 +1,19 @@
+import { resolveTool } from "./process.mjs";
 import os from "node:os";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { execTool } from "../core/process.mjs";
 import { detect } from "../agents/providers.mjs";
 import { envFor, gatewayConfigured } from "../agents/profiles.mjs";
 import { mcpArgs, redact } from "./tools.mjs";
 
 export function advice(error) {
   const output = redact(error?.message || error);
-  const flag = output.match(/^.*(?:flags? provided but not defined|unknown (?:option|flag)|unrecognized (?:option|argument))[^\n]*/im);
-  if (flag) return flag[0].trim().slice(0, 300) + "\nRun /doctor to check CLI compatibility.";
+  const flag = output.match(
+    /^.*(?:flags? provided but not defined|unknown (?:option|flag)|unrecognized (?:option|argument))[^\n]*/im,
+  );
+  if (flag)
+    return (
+      flag[0].trim().slice(0, 300) + "\nRun /doctor to check CLI compatibility."
+    );
   const msg = output.slice(-800);
   const hint = /ENOENT|not found/i.test(msg)
     ? "Run /doctor and check the CLI is on PATH."
@@ -34,6 +39,31 @@ export async function doctor(signal) {
         ? "compatible"
         : "requires Node 22+"),
   ];
+  rows.push(
+    "Git · " +
+      (resolveTool("git")
+        ? "installed"
+        : "missing · needed for Parallel and checkpoints"),
+  );
+  if (process.platform !== "darwin") {
+    rows.push(
+      "Voice · FFmpeg " +
+        (resolveTool("ffmpeg") ? "installed" : "missing") +
+        " · whisper-cli " +
+        (process.env.TRIA_WHISPER_CLI
+          ? "custom path"
+          : resolveTool("whisper-cli")
+            ? "installed"
+            : "missing"),
+    );
+    if (process.platform === "linux")
+      rows.push(
+        "Image paste · " +
+          (resolveTool("wl-paste") || resolveTool("xclip")
+            ? "available tool"
+            : "install wl-clipboard or xclip"),
+      );
+  }
   await Promise.all(
     ["codex", "claude", "gemini", "agy"].map(async (a) => {
       if (!detect(a)) {
@@ -42,7 +72,7 @@ export async function doctor(signal) {
       }
       const check = async (args) => {
         signal?.throwIfAborted();
-        const { stdout, stderr } = await promisify(execFile)(a, args, {
+        const { stdout, stderr } = await execTool(a, args, {
           cwd: os.tmpdir(),
           signal,
           timeout: 10000,

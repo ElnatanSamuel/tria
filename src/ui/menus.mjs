@@ -1,3 +1,4 @@
+import {openEditor} from "./links.mjs";
 import { selectEffort } from "./effort.mjs";
 import { effortLabel, savedEffort } from "../agents/effort.mjs";
 import fs from "node:fs";
@@ -117,6 +118,7 @@ export function createMenus({ agent, ask, pick, add, work, set, save, db }) {
             }
             const text = readDoc(f);
             if (!n) return add(f, text || "(empty)", true);
+            if (process.platform === "win32")return openEditor(f).catch(e=>add("Rules",e.message));
             if (process.platform === "darwin")
               execFileSync("open", ["-t", path.resolve(f)]);
             else

@@ -3,8 +3,7 @@ import { policy } from "./project.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { execTool } from "../core/process.mjs";
 import { envFor } from "../agents/profiles.mjs";
 export const commands = {
   agent: "Switch coding harness",
@@ -154,7 +153,7 @@ export function redact(text) {
 }
 export async function mcp(a, args, signal) {
   const cmd = a === "free" ? "claude" : a;
-  const { stdout, stderr } = await promisify(execFile)(cmd, args, {
+  const { stdout, stderr } = await execTool(cmd, args, {
     signal,
     timeout: 25000,
     env: envFor(a),

@@ -1,3 +1,4 @@
+import { powershell, psArgs } from "../core/desktop.mjs";
 import { execFileSync } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
 
@@ -35,11 +36,20 @@ export function copyToClipboard(value, run = execFileSync) {
   const tools =
     process.platform === "darwin"
       ? [["/usr/bin/pbcopy"]]
-      : [
-          ["wl-copy"],
-          ["xclip", "-selection", "clipboard"],
-          ["xsel", "--clipboard", "--input"],
-        ];
+      : process.platform === "win32"
+        ? [
+            [
+              powershell,
+              ...psArgs(
+                "[Console]::InputEncoding=[System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+              ),
+            ],
+          ]
+        : [
+            ["wl-copy"],
+            ["xclip", "-selection", "clipboard"],
+            ["xsel", "--clipboard", "--input"],
+          ];
   for (const [bin, ...args] of tools) {
     try {
       run(bin, args, {

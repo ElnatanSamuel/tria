@@ -1,3 +1,4 @@
+import {createTwoFilesPatch} from "diff";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -164,7 +165,10 @@ export function watchChanges(report, { snapshot = false, cwd } = {}) {
         });
         continue;
       }
-      if (async) {
+      if(process.platform==="win32"){
+        const patch=createTwoFilesPatch(file,file,before.toString(),after.toString(),"","",{context:0,timeout:500});
+        if(patch)report({title:"File changed",detail:file,lines:preview(patch)});
+      } else if (async) {
         const child = execFile(
           "diff",
           ["-U0", "-", "./" + file],

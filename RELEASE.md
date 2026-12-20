@@ -1,6 +1,6 @@
 # Tria 0.8.0-beta.2
 
-This local beta focuses on permission handling and recovery. Install with `sh install.sh` in the extracted source directory. Run `tria --doctor` from a trusted project. The native MCP checks can start configured servers. Read [the usage guide](docs/usage.md) before enabling direct writes.
+This cross-platform preview includes a native Windows launcher, Linux and Windows desktop integrations and optional FFmpeg capture for Whisper. Windows and Linux still need native release verification. Install with `node install.mjs` in the extracted source directory. Run `tria --doctor` from a trusted project. The native MCP checks can start configured servers. Read [the usage guide](docs/usage.md) before enabling direct writes.
 
 ## Saved workflows
 

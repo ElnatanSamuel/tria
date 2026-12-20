@@ -1,5 +1,5 @@
 import { readCommand, scopedApproval } from "./interaction.mjs";
-import { spawn } from "node:child_process";
+import { spawn } from "../core/process.mjs";
 import { createInterface } from "node:readline";
 import { envFor } from "./profiles.mjs";
 import { stopGroup } from "../core/controls.mjs";

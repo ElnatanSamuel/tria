@@ -6,13 +6,21 @@ import { schedule } from "../core/parallel.mjs";
 export function taskPaths(task, paths) {
   const tokens = paths
     ? paths.split(",")
-    : task.match(/[\w./-]+/g)?.filter((t) => /\w\.\w|\w\//.test(t)) || [];
+    : task
+        .replaceAll("\\", "/")
+        .match(/[\w./-]+/g)
+        ?.filter((t) => /\w\.\w|\w\//.test(t)) || [];
   return [
     ...new Set(
       tokens
         .filter((t) => t.trim())
         .map((t) =>
           path.normalize(t.trim().replace(/(\w)\.$/, "$1")).replace(/\/$/, ""),
+        )
+        .map((t) =>
+          process.platform === "win32"
+            ? t.replaceAll("\\", "/").toLowerCase()
+            : t,
         )
         .filter((t) => t && !path.isAbsolute(t) && !t.startsWith("..")),
     ),

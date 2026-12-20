@@ -10,8 +10,7 @@ import { envFor, root as claudeHome } from "./profiles.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawn, execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn, execTool } from "../core/process.mjs";
 import { createInterface } from "node:readline";
 import { account } from "./account.mjs";
 export const agents = ["codex", "claude", "gemini", "agy", "free"];
@@ -24,7 +23,7 @@ export function refreshProviders() {
 refreshProviders();
 export const exec = async (a, args, raw = false, signal, cwd) => {
   const output = (
-    await promisify(execFile)(a, args, {
+    await execTool(a, args, {
       ...(cwd ? { cwd } : {}),
       signal,
       env: envFor(a),
@@ -165,7 +164,7 @@ export function request(a, model, text, files) {
     );
   if (google && files.length) {
     const paths = files.map((x) => path.relative(process.cwd(), x.f));
-    if (paths.some((x) => x.startsWith("../")))
+    if (paths.some((x) => path.isAbsolute(x) || x.startsWith(".."+path.sep)))
       throw Error(
         "Put Google attachments inside this project so read_file can access them.",
       );

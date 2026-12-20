@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, resolveTool } from "../core/process.mjs";
 import { gatewayConfigured, envFor } from "./profiles.mjs";
 const login = {
   codex: ["login"],
@@ -20,6 +20,7 @@ export function authenticate(agent) {
   if (result.status !== 0) throw Error("Login closed. Check the native CLI.");
 }
 export function hasRtk() {
+  if (!resolveTool("rtk")) return false;
   return (
     spawnSync("rtk", ["--version"], { stdio: "ignore", timeout: 2500 })
       .status === 0

@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import path from "node:path";
 import { supported } from "../agents/interaction.mjs";
 export const primary = [
   "agent",
@@ -25,6 +27,15 @@ export function cycle(agent, current) {
 export function stopGroup(child) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null)
     return;
+  if (process.platform === "win32") {
+    const result = spawnSync(
+      path.join(process.env.SystemRoot, "System32", "taskkill.exe"),
+      ["/pid", String(child.pid), "/t", "/f"],
+      { windowsHide: true, timeout: 4000 },
+    );
+    if (result.status !== 0) child.kill();
+    return;
+  }
   try {
     process.kill(-child.pid, "SIGTERM");
   } catch {
