@@ -1,6 +1,6 @@
 ## Interactive sessions in 0.8 beta
 
-Start in a trusted project with `tria`. Run `/agent`, then `/mode`. The initial mode is Manual. Plan stays active across agent and chat switches. Restarting returns to Manual. `/auto` is still the audio routing toggle. Use `/mode auto` for provider approval automation.
+Start in a trusted project with `tria`. Run `/agent`, then `/mode`. New projects start in Manual. Tria saves the selected mode per project across restarts and chat changes. Full access expires after one task and is never restored. Gemini CLI uses Manual when Auto is unavailable. `/auto` is still the audio routing toggle. Use `/mode auto` for provider approval automation.
 
 | Permission choice | Codex | Claude Code and optional Custom Gateway | Gemini CLI | Antigravity |
 | --- | --- | --- | --- | --- |
@@ -18,7 +18,7 @@ In terminals with OSC 8 hyperlink support, Cmd-click a file in tool activity, at
 
 ### Ask, decide, continue
 
-Codex uses app-server over stdio. Claude Code uses bidirectional stream-json. When supported native requests arrive, use the arrows and Enter. Multi-select toggles each item, then choose Done. Select custom input when offered. Questions in one batch return together. Esc cancels the task. Tool approvals apply once. Codex also supports basic non-secret MCP form requests with a final confirmation. URL/credential flows and unsupported forms stay outside this UI. Do not enter passwords or keys into the chat or forms.
+Codex uses app-server over stdio. Claude Code uses bidirectional stream-json. When supported native requests arrive, use the arrows and Enter. Multi-select toggles each item, then choose Done. Select custom input when offered. Questions in one batch return together. Esc cancels the task. Choose the approval scope shown for each tool. Codex also supports basic non-secret MCP form requests with a final confirmation. URL/credential flows and unsupported forms stay outside this UI. Do not enter passwords or keys into the chat or forms.
 
 Ordinary text questions stay chat messages. Antigravity uses its interactive ACP session to request one-time approvals. Gemini headless commands cannot show these same native dialogs. For an existing Google chat, /native opens the matching saved conversation in the installed CLI for interactive prompts. Exit it to return. Native-only messages and usage do not get copied to other agents. If a headless request never produced a successful turn there may be no saved ID to open.
 
@@ -31,7 +31,7 @@ Ordinary text questions stay chat messages. Antigravity uses its interactive ACP
 
 ### Resume
 
-Tria reopens the latest saved project chat unless you started a fresh chat. /clear resets the conversation, including native thread references, even across restart. Earlier chats remain in /resume. Usage totals and provider quotas do not reset. /resume switches chats. /sessions lists native IDs returned by the CLIs. Each chat keeps separate provider sessions by agent, model selection and role, except the prompt editor. Only successful turns that report an ID can resume. Native sessions receive recent intervening context. Switch to the same provider and model to continue its thread. If the provider has removed a thread, use /detach to forget all native IDs in this chat while keeping the local history. /new starts an empty chat. Older 0.5 chats have only local history until new turns create native sessions. The Custom Gateway profile always requires explicit selection.
+Every new launch starts an empty chat. Use /resume to explicitly reopen a saved conversation. The files pane tracks text changes in the current conversation. Reopened chats retain recorded filenames, while diff contents stay in memory only. /clear resets the conversation, including native thread references, even across restart. Earlier chats remain in /resume. Usage totals and provider quotas do not reset. /resume switches chats. /sessions lists native IDs returned by the CLIs. Each chat keeps separate provider sessions by agent, model selection and role, except the prompt editor. Only successful turns that report an ID can resume. Native sessions receive recent intervening context. Switch to the same provider and model to continue its thread. If the provider has removed a thread, use /detach to forget all native IDs in this chat while keeping the local history. /new starts an empty chat. Older 0.5 chats have only local history until new turns create native sessions. The Custom Gateway profile always requires explicit selection.
 
 ## Daily use
 
@@ -49,7 +49,6 @@ Type / to browse immediately. Use ↑ and ↓ to move, type to filter, Enter to 
 | /improve | Choose an editor model and Off, Preview or Always. One additional call per request. Preview can accept, keep the original or cancel. Always uses the rewrite alone unless certain literal details disappear. Check critical constraints yourself. |
 | /new and /resume | Start fresh or reopen a project conversation. |
 | /context | View notes. Follow with text to replace them, or use /context clear. |
-| /themes | Choose a color palette. |
 | Ctrl+V and /attach | Queue a Mac clipboard image or choose a file. /clear files removes pending files. |
 | /diff | Show visible tracked changes against HEAD. |
 | /exit | Quit. |
@@ -95,7 +94,9 @@ Use `/workflows` to run, edit, reorder, rename, duplicate or remove saved comman
 
 ### Selecting and copying
 
-Drag over visible chat text for native terminal highlighting. Copy with Cmd+C on macOS or Ctrl+Shift+C in most Linux terminals. Ctrl+C exits Tria. Use plain arrows or Page Up and Page Down to scroll chat. Shift+Up and Shift+Down recall prompts. `/mouse scroll` enables wheel capture, which can interfere with selection. `/mouse select` restores native selection.
+Drag across a question or answer to highlight the text. Releasing copies it to the clipboard. The wheel scrolls chat. Up and Down or Page Up and Page Down scroll chat. Shift+Up and Shift+Down recall previous prompts. For native highlighting and Cmd+C, use `/mouse select`. Use `/mouse` to return to drag-to-copy. Tria uses the dark palette.
+
+Approving a simple grep search for a task covers other grep searches during that task. Session permission lasts until Tria exits or you revoke it in `/permissions`. Session approvals apply to the displayed program or subcommand with different arguments. For example, approving `ls src` covers `ls -la tests`, and approving `npm run build` covers that script with different arguments. Other scripts need separate approval. Interpret the any-arguments option broadly, including flags and other file paths. Commands with redirects, pipelines or shell substitutions require their own approval. Permanent rules match the exact command.
 
 Ctrl+Y copies the last completed answer. `/copy` offers the last question, last answer or entire saved conversation. The direct commands are `/copy question`, `/copy answer`, and `/copy all`. Linux needs wl-copy, xclip or xsel for these shortcuts.
 

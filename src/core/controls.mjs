@@ -3,6 +3,7 @@ export const primary = [
   "agent",
   "models",
   "workflow",
+  "parallel",
   "attach",
   "tasks",
   "usage",
@@ -10,6 +11,12 @@ export const primary = [
   "clear",
   "tools",
 ];
+// Full access belongs to one submission and is never a startup preference.
+export function savedAccess(db, agent) {
+  const mode = db.permissionMode;
+  return mode !== "full" && supported(agent).includes(mode) ? mode : "manual";
+}
+
 export function cycle(agent, current) {
   const list = supported(agent).filter((mode) => mode !== "full");
   return list[(list.indexOf(current) + 1) % list.length];

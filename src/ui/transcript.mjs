@@ -2,7 +2,8 @@ import { commandPreview } from "./approval.mjs";
 import chalk from "chalk";
 import wrap from "wrap-ansi";
 import { stripVTControlCharacters as stripAnsi } from "node:util";
-import { activityDetail, userMessage } from "./links.mjs";
+import stringWidth from "string-width";
+import { activityDetail, userMessage, styleLinks } from "./links.mjs";
 
 const verbs = {
   "Reading file": "Read",
@@ -26,7 +27,6 @@ export function transcript({
   format,
   models,
   busy,
-  theme = "Dark",
 }) {
   const out = [];
   const ink = accent.startsWith("#") ? chalk.hex(accent) : chalk.cyan;
@@ -107,16 +107,15 @@ export function transcript({
       write(chalk.dim(safe(models)), 1);
       write(chalk.dim(safe(e.body)), 1);
     } else if (e.title === "You") {
-      const light = theme === "Light";
-      const bg = light ? chalk.bgHex("#e8edf5") : chalk.bgHex("#252936");
-      const fg = light ? "#111827" : "#f3f4f6";
+      const bg = chalk.bgHex("#252936");
+      const fg = "#f3f4f6";
       const cols = Math.max(8, Math.min(width - 2, 98));
       const boxWidth = Math.max(10, width - 2);
       const raw = "❯ " + userMessage(e, safe);
       for (const row of wrap(raw, cols - 2, { hard: true, trim: false }).split(
         "\n",
       )) {
-        const plainLen = stripAnsi(row).length;
+        const plainLen = stringWidth(stripAnsi(row));
         const padRight = " ".repeat(Math.max(0, boxWidth - plainLen - 2));
         out.push(" " + bg.hex(fg)(" " + row + padRight + " "));
       }
@@ -149,5 +148,5 @@ export function transcript({
     if (!steps.length && !replying) write(chalk.dim("Thinking…"));
     if (replying) write(format(live));
   }
-  return out;
+  return out.map(styleLinks);
 }

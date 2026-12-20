@@ -31,12 +31,12 @@ export function openProject() {
     enumerable: false,
   });
   const save = () => {
-    library.save();
     if (fs.existsSync(file)) {
       const currentHash = hash(fs.readFileSync(file, "utf8"));
-      if (lastHash !== null && currentHash !== lastHash)
+      if (lastHash === null || currentHash !== lastHash)
         throw Error("Project state changed in another window. Restart Tria before saving.");
     }
+    library.save();
     const next = JSON.stringify(db);
     const temp = file + "." + randomUUID();
     fs.writeFileSync(temp, next, { flag: "wx", mode: 0o600 });

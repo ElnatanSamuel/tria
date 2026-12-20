@@ -69,7 +69,8 @@ export function forAgent(a, files) {
     if (!owned.has(x.f)) return x;
     const dir = path.resolve(".tria", "tmp");
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const f = path.join(dir, "tria-paste-" + crypto.randomUUID() + ".png");
+    const ext = path.extname(x.f) || ".png";
+    const f = path.join(dir, "tria-paste-" + crypto.randomUUID() + ext);
     fs.copyFileSync(x.f, f, fs.constants.COPYFILE_EXCL);
     owned.add(f);
     return { ...x, f };

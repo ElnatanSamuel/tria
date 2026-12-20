@@ -2,8 +2,6 @@
 const immediate = new Set([
   "/tools",
   "/settings",
-  "/theme",
-  "/themes",
   "/copy",
   "/mouse",
   "/files",

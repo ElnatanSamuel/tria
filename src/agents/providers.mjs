@@ -15,7 +15,7 @@ export const providers = {
   },
 };
 const prefix = path.join(os.homedir(), ".local", "share", "tria-providers");
-export function detect(agent, dirs = process.env.PATH) {
+export function detect(agent, dirs = process.env.PATH || "") {
   const name = agent === "free" ? "claude" : agent;
   return dirs.split(path.delimiter).some((d) => {
     if (!path.isAbsolute(d)) return false;

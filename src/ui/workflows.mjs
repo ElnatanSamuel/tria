@@ -19,7 +19,6 @@ export function validName(name, known) {
       "skill",
       "model",
       "md",
-      "theme",
       "snapshot",
       "constructor",
     ].includes(name)
@@ -80,6 +79,7 @@ export async function workflowMenu({
   add,
   set,
   settings,
+  parallel,
   work,
   start = false,
 }) {
@@ -172,12 +172,14 @@ export async function workflowMenu({
       "Create workflow…",
       "Plan → Code → Review · default settings",
       "Run default workflow…",
+      "Parallel · compare independent attempts…",
       ...names.map((n) => "/" + n + " · " + db.flows[n].length + " steps"),
     ]);
     if (pick === 1) return settings();
     if (pick === 2) return set("/workflow ");
-    if (pick >= 3) {
-      name = original = names[pick - 3];
+    if (pick === 3) return parallel();
+    if (pick >= 4) {
+      name = original = names[pick - 4];
       steps = structuredClone(db.flows[name]);
       const next = await choose(
         "/" + name + " · " + steps.map((s) => s.skill || s.a).join(" → "),

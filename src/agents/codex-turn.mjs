@@ -197,8 +197,9 @@ export async function codexTurn({
           } else if (p.item.type === "commandExecution") {
             if (onStep && mode !== "plan") {
               commands.add(p.item.id);
-              finishCommands ??= watchChanges(({ title, detail, lines }) =>
-                pushStep(title, detail, lines),
+              finishCommands ??= watchChanges(
+                ({ title, detail, lines }) => pushStep(title, detail, lines),
+                { cwd },
               );
             }
             const reads =

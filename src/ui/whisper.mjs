@@ -86,7 +86,7 @@ export function waveFile(pcm) {
 export function liveWhisper(config, dir, onPartial, run = transcribeWav) {
   const preview = path.join(dir, "preview.wav"),
     final = path.join(dir, "speech.wav");
-  const pcm = Buffer.alloc(122 * bytesPerSecond);
+  let pcm = Buffer.alloc(122 * bytesPerSecond);
   const previews = new AbortController();
   let length = 0,
     last = 0,
@@ -97,6 +97,12 @@ export function liveWhisper(config, dir, onPartial, run = transcribeWav) {
     lastCut = 0;
   const cuts = [];
   function push(chunk) {
+    const needed = length + chunk.length;
+    if (needed > pcm.length) {
+      const next = Buffer.alloc(Math.max(pcm.length * 2, needed));
+      pcm.copy(next, 0, 0, length);
+      pcm = next;
+    }
     length += chunk.copy(pcm, length);
   }
   function meter(level) {

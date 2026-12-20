@@ -6,24 +6,19 @@ import os from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { envFor } from "../agents/profiles.mjs";
-export const themes = {
-  System: ["cyan", "green"],
-  Dark: ["#8be4dd", "#b9b4ff"],
-  Light: ["#00557e", "#6c3483"],
-};
 export const commands = {
   agent: "Switch coding agent",
   models: "Select model or enter an ID",
   effort: "Set reasoning effort for the selected model",
   workflow: "Build, manage or run workflows",
-  parallel: "Run agents concurrently in git worktrees",
+  parallel: "Compare independent attempts in Git worktrees",
   usage: "Check tokens and limits",
   tasks: "Running tasks and queue · Ctrl+K",
   stop: "Stop current turn and pause queue",
   next: "Stop current turn and start next",
   queue: "Manage or remove queued prompts",
   copy: "Copy last question, answer or entire chat",
-  mouse: "Toggle drag selection and wheel scrolling",
+  mouse: "Use Tria drag-to-copy or native selection",
   doctor: "Check providers, sign-in and MCP",
   changes: "Show session changes",
   undo: "Review and restore a file from a turn",
@@ -51,7 +46,6 @@ export const settingsCommands = {
   auth: "Sign in with a native CLI",
   improve: "Improve prompts before sending",
   rtk: "View command savings",
-  themes: "Change colors",
   rules: "Project rules (TRIA.md)",
   mcp: "Agent MCP connections",
   ignore: "Exclude a path or glob (.triaignore)",
@@ -122,7 +116,7 @@ export function mcpArgs(agent, op, name, url) {
     (u.protocol !== "https:" &&
       !(
         u.protocol === "http:" &&
-        ["localhost", "127.0.0.1"].includes(u.hostname)
+        ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)
       )) ||
     u.username ||
     u.password ||

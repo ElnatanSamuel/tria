@@ -12,7 +12,9 @@ import {
   cliFlags,
   effective,
   codexPolicy,
+  scopedApproval,
 } from "../src/agents/interaction.mjs";
+import { createPermissionGuard } from "../src/agents/permissions.mjs";
 import { codexReply } from "../src/agents/codex-turn.mjs";
 const noop = () => {};
 const options = [{ label: "Red" }, { label: "Blue" }];
@@ -367,6 +369,8 @@ test("editor links encode paths without changing the displayed name", async () =
   const old = process.env.TRIA_IDE;
   try {
     process.env.TRIA_IDE = "cursor";
+    fs.mkdirSync("path name", { recursive: true });
+    fs.writeFileSync("path name/a#b", "fixture");
     const link = fileLink("path name/a#b", "a#b");
     assert.ok(
       link.includes("cursor://file/") &&
@@ -611,14 +615,28 @@ test("plain json fences do not trigger manual edit prompts and inspect guards pa
   }
 });
 test("undo restores only the chosen file and refuses subsequent edits", async () => {
-  const { beginChanges, undo } = await import("../src/core/changes.mjs");
+  const { beginChanges, undo, sessionFiles } =
+    await import("../src/core/changes.mjs");
   const session = {};
   fs.writeFileSync("restore.txt", "original");
+  fs.writeFileSync("outside.txt", "pre-existing change");
   const finish = beginChanges(session, "task");
   fs.writeFileSync("restore.txt", "updated");
   fs.writeFileSync("another.txt", "added");
   finish();
   assert.ok(session.changes[0].files.includes("another.txt"));
+  const entries = sessionFiles(session);
+  assert.deepEqual(entries.map((f) => f.path).sort(), [
+    "another.txt",
+    "restore.txt",
+  ]);
+  assert.match(
+    entries.find((f) => f.path === "restore.txt").diff,
+    /-original\n(?:\\ No newline at end of file\n)?\+updated/,
+  );
+  assert.deepEqual(sessionFiles({}), []);
+  assert.equal(sessionFiles(JSON.parse(JSON.stringify(session))).length, 2);
+  assert.ok(!JSON.stringify(session).includes("original"));
   const pick = async ({ title, items }) =>
     title.startsWith("Choose a file")
       ? items.indexOf("restore.txt")
@@ -631,6 +649,10 @@ test("undo restores only the chosen file and refuses subsequent edits", async ()
   await undo(session, pick);
   assert.equal(fs.readFileSync("restore.txt", "utf8"), "original");
   assert.equal(fs.readFileSync("another.txt", "utf8"), "added");
+  assert.deepEqual(
+    sessionFiles(session).map((f) => f.path),
+    ["another.txt"],
+  );
 });
 test("one-shot Full access cannot carry over into a queue", async () => {
   const { queuedAccess } = await import("../src/core/controls.mjs");
@@ -1723,4 +1745,452 @@ test("font setup works across projects and preserves VS Code JSONC on upgrades",
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("saved project permissions survive reopening without restoring Full Access", async () => {
+  const { savedAccess } = await import("../src/core/controls.mjs");
+  const { openProject } = await import("../src/core/store.mjs");
+  const cwd = process.cwd();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-reopen-"));
+  try {
+    process.chdir(dir);
+    const { db, save } = openProject();
+    assert.equal(savedAccess(db, "agy"), "manual");
+    for (const mode of ["auto", "edits", "plan", "manual", "full", "invalid"]) {
+      db.permissionMode = mode;
+      save();
+      const reopened = openProject().db;
+      assert.equal(
+        savedAccess(reopened, "agy"),
+        ["full", "invalid"].includes(mode) ? "manual" : mode,
+      );
+      if (mode === "auto") {
+        assert.equal(savedAccess(reopened, "gemini"), "manual");
+        assert.equal(savedAccess(reopened, "codex"), "auto");
+      }
+    }
+  } finally {
+    process.chdir(cwd);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("audit-fixed asks for npm test in Auto and retains the editing checkpoint", async () => {
+  const { permissionReply } = await import("../src/agents/agy-turn.mjs");
+  const params = {
+    toolCall: {
+      kind: "execute",
+      title: "npm test",
+      rawInput: { CommandLine: "npm test" },
+    },
+    options: [{ kind: "allow_once", optionId: "one" }],
+  };
+  for (const access of ["auto", "edits", "manual", "full", "plan"]) {
+    const f = fixture();
+    f.access = access;
+    f.steps = [
+      {
+        a: "agy",
+        role: "review",
+        custom: { label: "Audit", instruction: "Audit" },
+      },
+    ];
+    if (access !== "plan")
+      f.steps.push({
+        a: "agy",
+        role: "code",
+        custom: { label: "Fix", instruction: "Fix" },
+      });
+    const events = [];
+    f.ask = async (spec) => {
+      events.push(
+        spec.title.includes("Run command") ? "command" : "checkpoint",
+      );
+      return 1;
+    };
+    f.execute = async (a, m, p, files, signal, stream, role, opts) => {
+      if (role === "review") {
+        const reply = await permissionReply(
+          params,
+          opts.mode,
+          opts.ask,
+          process.platform,
+          undefined,
+          opts.manualCommands,
+        );
+        assert.equal(
+          reply.outcome.outcome,
+          access === "plan" ? "cancelled" : "selected",
+        );
+        const edit = await permissionReply(
+          { ...params, toolCall: { kind: "edit", title: "Edit file" } },
+          opts.mode,
+          opts.ask,
+          process.platform,
+          undefined,
+          opts.manualCommands,
+        );
+        assert.equal(edit.outcome.outcome, "cancelled");
+      } else events.push(opts.mode);
+      return { text: "done" };
+    };
+    await runWorkflow(f);
+    assert.deepEqual(
+      events,
+      access === "plan"
+        ? []
+        : ["command", "checkpoint", access === "manual" ? "plan" : access],
+    );
+  }
+});
+
+test("Antigravity ACP launches without interactive mode flags", async () => {
+  const { acpArgs } = await import("../src/agents/agy-turn.mjs");
+  const { advice } = await import("../src/core/diagnostics.mjs");
+  for (const mode of ["plan", "manual", "auto", "edits"])
+    assert.deepEqual(acpArgs(mode), ["acp", "--stdio"]);
+  assert.deepEqual(acpArgs("full"), [
+    "acp",
+    "--stdio",
+    "--dangerously-skip-permissions",
+  ]);
+  const msg = advice(
+    Error(
+      "Usage: agy acp\n --login Sign in\nError: flags provided but not defined: -mode",
+    ),
+  );
+  assert.match(msg, /-mode/);
+  assert.match(msg, /doctor/);
+  assert.doesNotMatch(msg, /login|\/auth/);
+});
+
+test("native selection releases click and drag capture", async () => {
+  const { mouseMode } = await import("../src/ui/clipboard.mjs");
+  for (const code of [1000, 1002, 1003, 1006])
+    assert.ok(mouseMode(false).includes("\x1b[?" + code + "l"));
+  assert.doesNotMatch(mouseMode(false), /\d+h/);
+});
+
+test("chat captures wheel and drag together and releases them on exit", async () => {
+  const { enterChat, leaveChat } = await import("../src/ui/clipboard.mjs");
+  assert.ok(enterChat.includes("\x1b[?1007h"));
+  assert.ok(enterChat.includes("\x1b[?1002h"));
+  assert.ok(leaveChat.includes("\x1b[?1002l"));
+  assert.ok(leaveChat.includes("\x1b[?1007l"));
+});
+
+test("session searches reuse only the same safe executable across agents", async () => {
+  const { createPermissionGuard } =
+    await import("../src/agents/permissions.mjs");
+  const { permission } = await import("../src/agents/interaction.mjs");
+  const { permissionReply } = await import("../src/agents/agy-turn.mjs");
+  const db = {},
+    guard = createPermissionGuard(db, () => {});
+  const opts = { guard, taskRules: new Set() };
+  const deny = async () => 0;
+  const ask = async ({ items }) => {
+    assert.match(items[3], /grep searches/);
+    return 3;
+  };
+  const params = {
+    toolCall: {
+      kind: "execute",
+      title: "grep -rn foo src",
+      rawInput: { CommandLine: "grep -rn foo src" },
+    },
+    options: [{ kind: "allow_once", optionId: "yes" }],
+  };
+  const first = await permissionReply(
+    params,
+    "plan",
+    ask,
+    process.platform,
+    undefined,
+    true,
+    opts,
+  );
+  assert.equal(first.outcome.optionId, "yes");
+  const run = (command, context = opts) =>
+    permission(deny, "Bash", { command }, context);
+  assert.equal(
+    await run('/usr/bin/grep -n "red|blue" README.md', {
+      guard,
+      taskRules: new Set(),
+    }),
+    true,
+  );
+  for (const cmd of [
+    "rg foo src",
+    "grep foo src | sort",
+    "grep foo > output",
+    "grep foo && echo bar",
+    "grep $(pwd) src",
+    "./grep foo src",
+    "grep foo; echo bar",
+  ])
+    assert.equal(await run(cmd), false, cmd);
+  assert.deepEqual(guard.list().session, ["search:grep"]);
+  guard.revoke("session", "search:grep");
+  assert.equal(await run("grep foo src"), false);
+  await permission(async () => 2, "Bash", { command: "rg foo src" }, opts);
+  assert.equal(await run("rg bar src"), true);
+  assert.equal(await run("rg bar src", { guard, taskRules: new Set() }), false);
+  await permission(async () => 4, "Bash", { command: "grep foo src" }, opts);
+  assert.equal(await run("grep foo src"), true);
+  assert.equal(await run("grep bar src"), false);
+});
+
+test("chat selection spans wide glyphs and reversed rows without escape codes", async () => {
+  const { selectionRows } = await import("../src/ui/selection.mjs");
+  const selected = selectionRows(
+    ["abc\x1b[32m界\x1b[0m", "ሰላም!"],
+    { row: 1, col: 2 },
+    { row: 0, col: 3 },
+  );
+  assert.equal(selected.text, "界\nሰላም");
+});
+
+test("editor targets resolve line numbers and file URLs and omit missing files", async () => {
+  const { existingFile, fileLink, linkMarkdown } =
+    await import("../src/ui/links.mjs");
+  const { clickedFile } = await import("../src/ui/selection.mjs");
+  const { pathToFileURL } = await import("node:url");
+  const file = path.resolve("new example.txt");
+  fs.writeFileSync(file, "ok");
+  const url = pathToFileURL(file).href;
+  assert.equal(existingFile(url + "#L4"), file);
+  assert.equal(existingFile("new example.txt:10:2"), file);
+  const formatted = linkMarkdown("[open](" + url + "#L4)");
+  assert.equal(clickedFile("   " + formatted, 4), file);
+  fs.unlinkSync(file);
+  assert.equal(fileLink(file, "open"), "open");
+  assert.doesNotMatch(linkMarkdown("[open](" + url + ")"), /file:\/\/|\x1b/);
+});
+
+test("session approvals follow the displayed program, verb or script across tasks", async () => {
+  const { createPermissionGuard } =
+    await import("../src/agents/permissions.mjs");
+  const { permission } = await import("../src/agents/interaction.mjs");
+  const db = {};
+  const guard = createPermissionGuard(db, () =>
+    assert.fail("temporary grant persisted"),
+  );
+  const run = (command, ask = async () => 0) =>
+    permission(ask, "Bash", { command }, { guard, taskRules: new Set() });
+  for (const [first, similar, different, label] of [
+    ["ls src", "ls -la tests", "ls src > report", "ls"],
+    ["cat file", "cat 'another file'", "cat file && echo done", "cat"],
+    ["git status", "git status --short", "git push", "git status"],
+    [
+      "npm run build",
+      "npm run build -- --watch",
+      "npm run deploy",
+      "npm run build",
+    ],
+    ["npm test", "npm test -- src", "npm install", "npm test"],
+    [
+      "python3 check.py",
+      "python3 check.py src",
+      "python3 -c 'print(1)'",
+      "python3 check.py",
+    ],
+    ["./tool one", "./tool two", "other/tool one", "./tool"],
+  ]) {
+    assert.equal(
+      await run(first, async ({ items }) => {
+        assert.ok(items[3].includes(label + " (any arguments)"));
+        return 3;
+      }),
+      true,
+    );
+    assert.equal(await run(similar), true, similar);
+    assert.equal(await run(different), false, different);
+  }
+  for (const cmd of [
+    "ls $(pwd)",
+    "ls | cat",
+    "ls; echo x",
+    "ls `pwd`",
+    "ls\necho x",
+    "ls && true",
+    'ls "$HOME"',
+  ])
+    assert.equal(await run(cmd), false, cmd);
+  guard.revoke("session", "program:ls");
+  assert.equal(await run("ls src"), false);
+  assert.deepEqual(db.approvals, []);
+  assert.equal(
+    await run('sh -c "echo first"', async ({ items }) => {
+      assert.match(items[3], /exact command/);
+      return 3;
+    }),
+    true,
+  );
+  assert.equal(await run('sh -c "echo second"'), false);
+});
+
+test("Parallel opens from Workflows without displacing the first saved workflow", async () => {
+  const { workflowMenu } = await import("../src/ui/workflows.mjs");
+  const { installed } = await import("../src/agents/engines.mjs");
+  const previous = installed.slice();
+  installed.splice(0, installed.length, "codex");
+  try {
+    const db = { flows: { audit: [{ a: "codex", instruction: "Check" }] } };
+    for (const pick of ["Parallel", "/audit"]) {
+      let result;
+      await workflowMenu({
+        db,
+        agent: "codex",
+        ask: async ({ items }) => {
+          const index = items.findIndex((item) => item.startsWith(pick));
+          if (index >= 0) return index;
+          assert.match(items[0], /^Run/);
+          return 0;
+        },
+        parallel: () => {
+          result = "/parallel";
+        },
+        set: (value) => {
+          result = value.trim();
+        },
+      });
+      assert.equal(result, pick === "Parallel" ? "/parallel" : "/audit");
+    }
+  } finally {
+    installed.splice(0, installed.length, ...previous);
+  }
+});
+
+test("wrapped file links keep their style and click target inside the chat pane", async () => {
+  const { createElement: h } = await import("react");
+  const { Box, Text, renderToString } = await import("ink");
+  const { stripVTControlCharacters: clean } = await import("node:util");
+  const { default: width } = await import("string-width");
+  const { linkMarkdown } = await import("../src/ui/links.mjs");
+  const { clickedFile } = await import("../src/ui/selection.mjs");
+  const { transcript } = await import("../src/ui/transcript.mjs");
+  const label = "implementation_plan.md";
+  const file = path.resolve("a folder with spaces", label);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "plan");
+  for (const cols of [18, 36, 82, 122]) {
+    const rows = transcript({
+      log: [
+        {
+          title: "Agent",
+          rich: true,
+          body:
+            "Created the audit plan in [" +
+            label +
+            "](" +
+            file +
+            ") (no changes).",
+        },
+      ],
+      width: cols,
+      accent: "cyan",
+      safe: String,
+      format: linkMarkdown,
+      steps: [],
+    });
+    let linked = "";
+    for (const row of rows) {
+      const visible = clean(row);
+      assert.ok(width(visible) <= cols);
+      const output = renderToString(
+        h(
+          Box,
+          { width: cols + 24 },
+          h(
+            Box,
+            { width: cols, overflow: "hidden" },
+            h(Text, { wrap: "truncate" }, row),
+          ),
+          h(Text, {}, "│ DIFF PANE"),
+        ),
+        { columns: cols + 24 },
+      );
+      assert.equal(clean(output), visible.padEnd(cols) + "│ DIFF PANE");
+      if (!row.includes("\x1b]8;;")) continue;
+      const match = row.match(/\x1b\[96m\x1b\[4m(.+?)\x1b\[24m\x1b\[39m/);
+      assert.ok(match, JSON.stringify(row));
+      linked += match[1];
+      const start = visible.indexOf(match[1]);
+      assert.equal(clickedFile(row, start), file);
+      assert.equal(clickedFile(row, start + match[1].length), undefined);
+    }
+    assert.equal(linked, label);
+  }
+  assert.doesNotMatch(linkMarkdown("[missing](missing-file.md)"), /\x1b/);
+});
+
+test("sessionPrefix approval does not bypass unsafe flag checks", () => {
+  const guard = createPermissionGuard({ approvals: [] }, noop);
+  const taskRules = new Set();
+  const safeSort = scopedApproval("cmd:sort foo.txt", { guard, taskRules });
+  assert.equal(safeSort.accept(3), true);
+  assert.equal(
+    scopedApproval("cmd:sort bar.txt", { guard, taskRules }).allowed,
+    true,
+  );
+  assert.equal(
+    scopedApproval("cmd:sort -o /etc/cron.d/pwn foo.txt", { guard, taskRules })
+      .allowed,
+    false,
+  );
+
+  const safeDiff = scopedApproval("cmd:git diff", { guard, taskRules });
+  assert.equal(safeDiff.accept(3), true);
+  assert.equal(
+    scopedApproval("cmd:git diff HEAD~1", { guard, taskRules }).allowed,
+    true,
+  );
+  assert.equal(
+    scopedApproval("cmd:git diff --output=out.patch", { guard, taskRules })
+      .allowed,
+    false,
+  );
+  assert.equal(
+    scopedApproval("cmd:git diff --ext-diff", { guard, taskRules }).allowed,
+    false,
+  );
+
+  const safeBranch = scopedApproval("cmd:git branch --list", {
+    guard,
+    taskRules,
+  });
+  assert.equal(safeBranch.accept(3), true);
+  assert.equal(
+    scopedApproval("cmd:git branch -D main", { guard, taskRules }).allowed,
+    false,
+  );
+
+  const safeCtags = scopedApproval("cmd:ctags -x src/index.js", {
+    guard,
+    taskRules,
+  });
+  assert.equal(safeCtags.accept(3), true);
+  assert.equal(
+    scopedApproval("cmd:ctags -x -o tags src/index.js", { guard, taskRules })
+      .allowed,
+    false,
+  );
+});
+
+test("createPermissionGuard rolls back always approval when save fails", () => {
+  const db = { approvals: [] };
+  let failed = null;
+  const guard = createPermissionGuard(
+    db,
+    () => {
+      throw Error("disk conflict");
+    },
+    (err) => {
+      failed = err;
+    },
+  );
+  guard.grant("cmd:echo ok", "always", new Set());
+  assert.equal(failed?.message, "disk conflict");
+  assert.equal(guard.isAllowed("cmd:echo ok", new Set()), false);
+  assert.deepEqual(db.approvals, []);
 });

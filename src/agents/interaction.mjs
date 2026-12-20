@@ -1,3 +1,5 @@
+import os from "node:os";
+import { policy } from "../core/project.mjs";
 import { permissionKey } from "./permissions.mjs";
 
 export const modes = {
@@ -100,30 +102,163 @@ export async function questions(items, ask) {
   }
   return answers;
 }
-export async function permission(ask, tool, details, scopeOpts) {
-  const key = permissionKey(tool, details);
-  if (scopeOpts?.guard?.isAllowed(key, scopeOpts.taskRules)) return true;
-  const raw = JSON.stringify(details, null, 2);
-  const body = raw;
-  const items = scopeOpts?.guard
-    ? [
-        "Deny",
-        "Allow once",
-        "Allow for this task",
-        "Allow for this session",
-        ...(key.startsWith("cmd:") ? ["Always allow this exact command"] : []),
-      ]
-    : ["Deny", "Allow once"];
-  const choice = await ask({
-    title: "Approve " + tool + " once?",
-    details: body,
+// A session grant follows the program, or the verb for multi-command CLIs.
+// Shell expressions and interpreter payloads have no reusable prefix.
+const verbTools = new Set([
+  "git",
+  "npm",
+  "pnpm",
+  "yarn",
+  "bun",
+  "cargo",
+  "go",
+  "docker",
+  "kubectl",
+  "gh",
+  "aws",
+  "gcloud",
+  "pip",
+  "pip3",
+  "brew",
+  "make",
+  "uv",
+  "deno",
+]);
+const scripts =
+  /^(?:node|python[\d.]*|ruby|perl|php|bash|sh|zsh|fish|dash|pwsh|npx|tsx|ts-node)$/;
+const exactTools = new Set([
+  "eval",
+  "exec",
+  "env",
+  "command",
+  "sudo",
+  "doas",
+  "xargs",
+  "source",
+  ".",
+  "time",
+  "nohup",
+  "powershell",
+  "cmd",
+  "rm",
+  "mv",
+  "cp",
+  "chmod",
+  "chown",
+  "dd",
+  "curl",
+  "wget",
+  "tee",
+  "ln",
+  "truncate",
+  "sed",
+  "awk",
+  "gawk",
+  "tar",
+  "zip",
+  "unzip",
+  "rsync",
+  "ssh",
+  "scp",
+  "sftp",
+  "open",
+  "osascript",
+  "sqlite3",
+  "psql",
+  "mysql",
+  "openssl",
+]);
+
+function sessionPrefix(command) {
+  if (!command || command.length > 12000 || /[\x00-\x1f\x7f]/.test(command))
+    return;
+  const match = /^([\w./+-]+)( .*)?$/.exec(command);
+  if (!match) return;
+  const [, program, tail = ""] = match;
+  const tool = program.split("/").pop();
+  if (!tool || exactTools.has(tool)) return;
+  const args = splitLiteralArgs(tail);
+  if (!args) return;
+  if (
+    (tool === "find" ||
+      tool === "sort" ||
+      tool === "ctags" ||
+      (tool === "git" && gitReadSubs.has(args[0]))) &&
+    !readCommand(command)
+  )
+    return;
+  const prefix = [program];
+  if (verbTools.has(tool) || scripts.test(tool)) {
+    const count = ["run", "run-script", "exec", "compose", "-m"].includes(
+      args[0],
+    )
+      ? 2
+      : 1;
+    for (let i = 0; i < count; i++) {
+      const word = args[i];
+      if (
+        !(i === 0 && word === "-m" && tool.startsWith("python")) &&
+        !/^[\w./][\w./:+-]*$/.test(word || "")
+      )
+        return;
+      prefix.push(word);
+    }
+  }
+  return prefix.join(" ");
+}
+
+export function scopedApproval(key, scopeOpts) {
+  const { guard, taskRules } = scopeOpts || {};
+  const command = key.startsWith("cmd:") ? key.slice(4) : "";
+  const search = /^(?:(?:\/usr)?\/bin\/)?(grep|rg) /.exec(command)?.[1];
+  const group = search && readCommand(command) ? "search:" + search : null;
+  const prefix = search ? undefined : sessionPrefix(command);
+  const sessionKey = group || (prefix ? "program:" + prefix : key);
+  const suffix = group
+    ? " · " + search + " searches"
+    : command
+      ? " · exact command"
+      : "";
+  const items = ["Deny", "Allow once"];
+  if (guard && !key.startsWith("tool:")) {
+    items.push(
+      "Allow for this task" + suffix,
+      "Allow for this session" +
+        (prefix && !group ? " · " + prefix + " (any arguments)" : suffix),
+    );
+    if (command) items.push("Always allow this exact command");
+  }
+  return {
     items,
-  });
-  if (!choice || choice < 1) return false;
-  const scope = [null, "once", "task", "session", "always"][choice];
-  if (scope && scopeOpts?.guard)
-    scopeOpts.guard.grant(key, scope, scopeOpts.taskRules);
-  return true;
+    allowed:
+      guard?.isAllowed(key, taskRules) ||
+      (sessionKey !== key && guard?.isAllowed(sessionKey, taskRules)),
+    accept(choice) {
+      if (!Number.isInteger(choice) || choice < 1 || choice >= items.length)
+        return false;
+      const scope = ["deny", "once", "task", "session", "always"][choice];
+      const rule =
+        scope === "session"
+          ? sessionKey
+          : scope === "task"
+            ? group || key
+            : key;
+      guard?.grant(rule, scope, taskRules);
+      return true;
+    },
+  };
+}
+
+export async function permission(ask, tool, details, scopeOpts) {
+  const approval = scopedApproval(permissionKey(tool, details), scopeOpts);
+  if (approval.allowed) return true;
+  return approval.accept(
+    await ask({
+      title: "Approve " + tool + " once?",
+      details: JSON.stringify(details, null, 2),
+      items: approval.items,
+    }),
+  );
 }
 // ACP and Claude can represent a text search as shell execution. Recognize
 // literal arguments only. The provider still needs a one-time approval.
@@ -207,10 +342,6 @@ const simpleReadBins = new Set([
   "strings",
   "shasum",
   "md5",
-  "fd",
-  "ag",
-  "sg",
-  "bat",
   "ps",
   "echo",
 ]);
@@ -256,47 +387,26 @@ function splitLiteralArgs(rest) {
   return args;
 }
 
-function splitUnquotedPipes(cmd) {
-  const parts = [];
-  let cur = "",
-    quote = null,
-    esc = false;
-  for (let i = 0; i < cmd.length; i++) {
-    const ch = cmd[i];
-    if (esc) {
-      cur += ch;
-      esc = false;
+function hasBlockedArg(args, { skipFirst = false } = {}) {
+  const { blocked } = policy();
+  let opts = true;
+  let seen = 0;
+  for (const a of args) {
+    if (opts && a === "--") {
+      opts = false;
       continue;
     }
-    if (ch === "\\" && quote !== "'") {
-      cur += ch;
-      esc = true;
-      continue;
-    }
-    if (quote) {
-      if (ch === quote) quote = null;
-      cur += ch;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      cur += ch;
-      continue;
-    }
-    if (ch === "|") {
-      if (cmd[i + 1] === "|") return null; // reject ||
-      parts.push(cur.trim());
-      cur = "";
-      continue;
-    }
-    cur += ch;
+    if (opts && a.startsWith("-")) continue;
+    if (skipFirst && seen++ === 0) continue;
+    const target = a.startsWith("~/")
+      ? `${os.homedir()}/${a.slice(2)}`
+      : a;
+    if (blocked(target)) return true;
   }
-  if (quote) return null;
-  parts.push(cur.trim());
-  return parts.every(Boolean) ? parts : null;
+  return false;
 }
 
-function singleReadCommand(command) {
+export function readCommand(command) {
   if (command === "pwd" || command === "ls") return true;
   if (
     typeof command !== "string" ||
@@ -308,7 +418,32 @@ function singleReadCommand(command) {
   if (!head) return false;
   const base = head[1].split("/").pop();
   const rest = head[2] ? " " + head[2] : "";
-  if (simpleReadBins.has(base)) return splitLiteralArgs(rest) !== null;
+  if (base === "sort") {
+    const args = splitLiteralArgs(rest);
+    if (!args) return false;
+    let opts = true;
+    for (const a of args) {
+      if (opts && a === "--") {
+        opts = false;
+        continue;
+      }
+      if (
+        opts &&
+        (/^-[^-]*o/.test(a) ||
+          a === "--output" ||
+          a.startsWith("--output=") ||
+          a === "--compress-program" ||
+          a.startsWith("--compress-program="))
+      )
+        return false;
+    }
+    if (hasBlockedArg(args)) return false;
+    return true;
+  }
+  if (simpleReadBins.has(base)) {
+    const args = splitLiteralArgs(rest);
+    return args !== null && !hasBlockedArg(args);
+  }
   if (base === "command") {
     const args = splitLiteralArgs(rest);
     return Boolean(args && args.length >= 2 && ["-v", "-V"].includes(args[0]));
@@ -317,33 +452,100 @@ function singleReadCommand(command) {
     const args = splitLiteralArgs(rest);
     return Boolean(
       args &&
-        (args.every((a) => ["-v", "--version"].includes(a)) ||
-          (args.length === 2 && args[0] === "--check")),
+      (args.every((a) => ["-v", "--version"].includes(a)) ||
+        (args.length === 2 && args[0] === "--check")),
     );
   }
   if (base === "npm") {
     const args = splitLiteralArgs(rest);
     return Boolean(
       args &&
-        args.length &&
-        ["-v", "--version", "ls", "list", "view", "info"].includes(args[0]),
+      args.length &&
+      ["-v", "--version", "ls", "list", "view", "info"].includes(args[0]),
     );
   }
   if (base === "ctags") {
     const args = splitLiteralArgs(rest);
-    return Boolean(args && args.includes("-x") && !args.includes("-o"));
+    return Boolean(
+      args &&
+      args.includes("-x") &&
+      !args.some(
+        (a) =>
+          a === "-o" ||
+          a.startsWith("-o") ||
+          a === "-f" ||
+          a.startsWith("-f") ||
+          a === "--options" ||
+          a.startsWith("--options="),
+      ),
+    );
   }
   if (base === "git") {
     const args = splitLiteralArgs(rest);
-    return Boolean(args && args.length && gitReadSubs.has(args[0]));
+    if (!args || !args.length || !gitReadSubs.has(args[0])) return false;
+    for (const a of args.slice(1)) {
+      if (
+        a === "--output" ||
+        a.startsWith("--output=") ||
+        a === "--ext-diff" ||
+        a === "--open-files-in-pager" ||
+        a.startsWith("--open-files-in-pager=") ||
+        (args[0] === "grep" && (a === "-O" || a.startsWith("-O")))
+      )
+        return false;
+    }
+    if (args[0] === "branch") {
+      const writeLong = [
+        "--delete",
+        "--move",
+        "--copy",
+        "--force",
+        "--set-upstream-to",
+        "--unset-upstream",
+        "--edit-description",
+        "--create-reflog",
+      ];
+      for (const a of args.slice(1)) {
+        if (
+          /^-[^-]*[DdmMcCfu]/.test(a) ||
+          writeLong.some((f) => a === f || a.startsWith(f + "="))
+        )
+          return false;
+      }
+    } else if (args[0] === "tag") {
+      const writeLong = [
+        "--delete",
+        "--annotate",
+        "--sign",
+        "--local-user",
+        "--force",
+        "--message",
+        "--file",
+      ];
+      for (const a of args.slice(1)) {
+        if (
+          /^-[^-]*[dasufm]/.test(a) ||
+          writeLong.some((f) => a === f || a.startsWith(f + "="))
+        )
+          return false;
+      }
+    }
+    if (args[0] !== "branch" && args[0] !== "tag") {
+      const dd = args.indexOf("--");
+      const pathArgs = dd >= 0 ? args.slice(dd + 1) : args.slice(1);
+      if (hasBlockedArg(pathArgs)) return false;
+    }
+    return true;
   }
   if (base === "find") {
     const args = splitLiteralArgs(rest);
-    return Boolean(args && !args.some((a) => findUnsafe.has(a)));
+    return Boolean(
+      args && !args.some((a) => findUnsafe.has(a)) && !hasBlockedArg(args),
+    );
   }
-  const binary = /^(rg|grep|\/usr\/bin\/grep|\/bin\/grep) +/.exec(command)?.[1];
+  const binary = /^((?:(?:\/usr)?\/bin\/)?(?:rg|grep)) +/.exec(command)?.[1];
   if (!binary) return false;
-  const grep = binary !== "rg";
+  const grep = binary.endsWith("grep");
   // A quoted | is a regex alternative. An unquoted | begins a pipeline.
   const literal =
     / +(?:'([^']*)'|"((?:[^"\\$`]|\\[^$`])*)"|([\w./:@,+-]+))(?= |$)/y;
@@ -351,6 +553,8 @@ function singleReadCommand(command) {
     options = true,
     needsValue = false,
     search = false;
+  const pathArgs = [];
+  let explicitPattern = false;
   while (at < command.length) {
     literal.lastIndex = at;
     const match = literal.exec(command);
@@ -363,6 +567,7 @@ function singleReadCommand(command) {
     }
     if (!options || !arg.startsWith("-")) {
       search = true;
+      pathArgs.push(arg);
       continue;
     }
     if (arg === "--") {
@@ -374,7 +579,10 @@ function singleReadCommand(command) {
       !(grep && ["-g", "--glob", "-t", "--type"].includes(arg))
     ) {
       needsValue = true;
-      if (arg === "-e" || arg === "--regexp") search = true;
+      if (arg === "-e" || arg === "--regexp") {
+        search = true;
+        explicitPattern = true;
+      }
       continue;
     }
     if (grep) {
@@ -387,7 +595,10 @@ function singleReadCommand(command) {
         return false;
       continue;
     }
-    if (arg === "--files") search = true;
+    if (arg === "--files") {
+      search = true;
+      explicitPattern = true;
+    }
     if (
       !searchFlags.has(arg) &&
       !/^-[niIsSFwxlcoUHN]+$/.test(arg) &&
@@ -395,19 +606,11 @@ function singleReadCommand(command) {
     )
       return false;
   }
-  return search && !needsValue;
-}
-
-export function readCommand(command) {
-  if (
-    typeof command !== "string" ||
-    /[\x00-\x1f\x7f]/.test(command) ||
-    command.length > 12000
-  )
-    return false;
-  const segments = splitUnquotedPipes(command);
-  if (!segments) return false;
-  return segments.every(singleReadCommand);
+  return (
+    search &&
+    !needsValue &&
+    !hasBlockedArg(pathArgs, { skipFirst: !explicitPattern })
+  );
 }
 export async function claudeControl(
   req,

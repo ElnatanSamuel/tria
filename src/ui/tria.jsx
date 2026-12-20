@@ -7,21 +7,23 @@ import { mcp, mcpArgs } from "../core/tools.mjs";
 import { selectEffort } from "./effort.mjs";
 import { effortLabel, savedEffort } from "../agents/effort.mjs";
 import { effortKey } from "../agents/effort.mjs";
-import { copyText, copyToClipboard, mouseMode } from "./clipboard.mjs";
+import { copyText, copyToClipboard, mouseMode, enterChat, leaveChat } from "./clipboard.mjs";
 import { doctor, testMcp, advice } from "../core/diagnostics.mjs";
 import { updateInstall } from "../core/update.mjs";
-import { beginChanges, undo } from "../core/changes.mjs";
+import { beginChanges, sessionFiles, undo } from "../core/changes.mjs";
 import { formatRecord } from "../core/record.mjs";
 import { createPermissionGuard } from "../agents/permissions.mjs";
 import { exportWorkflow, parseWorkflowImport } from "../core/flow-store.mjs";
 import { runParallel } from "../core/parallel.mjs";
-import { openEditor } from "./links.mjs";
+import { selectionRows, clickedFile } from "./selection.mjs";
+import { existingFile, openEditor } from "./links.mjs";
 import { workflowMenu, prepareFlow, validName } from "./workflows.mjs";
 import { transcript } from "./transcript.mjs";
-import { fileLink, linkMarkdown } from "./links.mjs";
+import { fileLink, linkMarkdown, styleLinks } from "./links.mjs";
 import { checkpoint } from "../core/checkpoint.mjs";
 import {
   queuedAccess,
+  savedAccess,
   cycle,
   primary,
   slashMatches,
@@ -42,7 +44,6 @@ import { discard, paste, receive } from "../core/media.mjs";
 import {
   commands,
   settingsCommands,
-  themes,
   skills,
   roles,
   stages,
@@ -75,15 +76,18 @@ process.umask(0o077);
 const { db, save, refreshFlows } = openProject();
 if (!process.env.TRIA_IDE && db.editor) process.env.TRIA_IDE = db.editor;
 let activated = null;
-let session = (!db.freshChat && db.sessions[0]) || { turns: [], notes: "" };
+let session = { turns: [], notes: "" };
 let controller,
   seq = 0,
   pending;
 const rtk = hasRtk();
 db.roles ??= {};
 db.flows ??= {};
-const permissionGuard = createPermissionGuard(db, save);
-let [purple, mint] = themes[db.theme] || themes.Dark;
+let onPermissionError = null;
+const permissionGuard = createPermissionGuard(db, save, (e) =>
+  onPermissionError ? onPermissionError(e) : process.stderr.write("Permissions: " + e.message + "\n"),
+);
+const [purple, mint] = ["#8be4dd", "#b9b4ff"];
 const safe = (s) => clean(String(s)).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
 function format(s) {
   try {
@@ -118,11 +122,11 @@ function format(s) {
 }
 const allCommands = { ...commands, ...settingsCommands };
 const help =
-  "Drag to select · Ctrl+Y copy answer · /copy for more · PgUp/PgDn scroll\nShift+Tab mode · Ctrl+T details · Ctrl+E editor · Esc stop\n" +
+  "Drag to copy · Ctrl+Y copy answer · /copy for more · PgUp/PgDn scroll\nShift+Tab mode · Ctrl+T details · Ctrl+E editor · Esc stop\n" +
   Object.entries(commands)
     .map(([k, v]) => ("/" + k).padEnd(14) + v)
     .join("\n") +
-  "\n\nUse /workflow new to create a slash command. Run /workflow TASK to execute plan → code → review.\nRun /settings for mode, auth, improve, themes, rules, mcp, skills & git tools.";
+  "\n\nUse /workflow new to create a slash command. Run /workflow TASK to execute plan → code → review.\nRun /settings for mode, auth, improve, rules, mcp, skills & git tools.";
 const info = (t) =>
   (({
     claude: "Claude Code",
@@ -146,7 +150,6 @@ function historyOf(chat) {
 function App() {
   const app = useApp();
 
-  const [theme, paint] = useState(db.theme || "Dark");
   const [dialog, openDialog] = useState(null);
   const [voiceStatus, voiceState] = useState("");
   const [voiceFrame, frame] = useState(null);
@@ -217,7 +220,6 @@ function App() {
     process.stdout.on("resize", onResize);
     return () => process.stdout.off("resize", onResize);
   }, []);
-  const [selectedAccess, changeMode] = useState("manual");
   const [agent, setAgent] = useState(
       activated ||
         (installed.includes(db.lastAgent) && db.lastAgent !== "free"
@@ -237,7 +239,29 @@ function App() {
     [liveSteps, setLiveSteps] = useState([]),
     [startedAt, setStartedAt] = useState(0),
     [tick, time] = useState(0),
-    [auto, setAuto] = useState(false);
+    [auto, setAuto] = useState(db.audioRouting === true),
+    [selectedAccess, setAccess] = useState(() => savedAccess(db, agent));
+  function safeSave() {
+    try {
+      save();
+    } catch (e) {
+      add("State", e.message);
+    }
+  }
+  onPermissionError = (e) => add("Permissions", e.message);
+  function changeMode(mode) {
+    if (mode !== "full") {
+      db.permissionMode = mode;
+      safeSave();
+    }
+    setAccess(mode);
+  }
+  function restoreMode(nextAgent = agent) {
+    const mode = savedAccess(db, nextAgent);
+    if (db.permissionMode === "auto" && mode !== "auto")
+      add("Mode", nextAgent + " has no Auto mode. Using Manual here.");
+    setAccess(mode);
+  }
   const files = attachedFiles;
   const [sentHistory, remember] = useState(() => historyOf(session));
   const [promptQueue, setPromptQueue] = useState([]);
@@ -359,69 +383,21 @@ function App() {
   useEffect(() => {
     if (Boolean(db.showFiles) !== showFiles) {
       db.showFiles = showFiles;
-      save();
+      safeSave();
     }
   }, [showFiles]);
   const [fileIdx, setFileIdx] = useState(0);
-  const [touchedFiles, setTouchedFiles] = useState([]);
-  const refreshTouched = React.useCallback(async () => {
-    try {
-      const { blocked } = policy();
-      const raw = await exec(
-        "git",
-        ["status", "--porcelain", "-z", "--no-renames", "-uall"],
-        true,
-      );
-      const entries = raw
-        .split("\0")
-        .filter(Boolean)
-        .map((line) => ({
-          status: line.slice(0, 2).trim() || "M",
-          path: line.slice(3),
-        }))
-        .filter((x) => x.path && !blocked(x.path));
-      if (!showFiles) {
-        setTouchedFiles(entries);
-        return;
-      }
-      const numRaw = await exec("git", [
-        "diff",
-        "--numstat",
-        "--relative",
-        "HEAD",
-      ]).catch(() => "");
-      const stats = new Map();
-      for (const l of numRaw.split("\n").filter(Boolean)) {
-        const [a, r, p] = l.split("\t");
-        if (p) stats.set(p, { added: Number(a) || 0, removed: Number(r) || 0 });
-      }
-      const next = await Promise.all(
-        entries.slice(0, 30).map(async (e) => {
-          const st = stats.get(e.path) || { added: 0, removed: 0 };
-          let diff = "";
-          if (e.status !== "??") {
-            diff = await exec("git", [
-              "--literal-pathspecs",
-              "diff",
-              "--relative",
-              "--no-ext-diff",
-              "HEAD",
-              "--",
-              e.path,
-            ]).catch(() => "");
-          }
-          return { ...e, ...st, diff };
-        }),
-      );
-      setTouchedFiles(next);
-      setFileIdx((i) => Math.min(i, Math.max(0, next.length - 1)));
-    } catch {
-      setTouchedFiles([]);
-    }
-  }, [showFiles]);
-  useEffect(() => {
-    void refreshTouched();
-  }, [refreshTouched]);
+  const [touchedFiles, setTouchedFiles] = useState(() => sessionFiles(session));
+  function refreshTouched(reset = false) {
+    const next = sessionFiles(session);
+    setTouchedFiles(next);
+    setFileIdx((i) => reset ? 0 : Math.min(i, Math.max(0, next.length - 1)));
+  }
+  function switchChat(chat = { turns: [], notes: "" }) {
+    session = chat;
+    refreshTouched(true);
+    setScrollOffset(0);
+  }
   const trusted = React.useRef("");
   const [screen, resetScreen] = useState(0);
   const [log, write] = useState([
@@ -431,7 +407,7 @@ function App() {
       body: session.turns.length
         ? "Resumed · " + session.turns[0].q.slice(0, 48)
         : installed.length
-          ? "Type / for commands & skills    ↑↓ history    Shift+Tab mode"
+          ? "Type / for commands & skills    Shift+↑↓ history    Shift+Tab mode"
           : "Use /tools → auth to set up your first agent.",
     },
   ]);
@@ -487,7 +463,6 @@ function App() {
     });
   }
   const switchTo = (a) => {
-    changeMode((current) => (current === "plan" ? "plan" : "manual"));
     if (a === "free") {
       if (!gatewayConfigured())
         return add(
@@ -496,7 +471,9 @@ function App() {
         );
     }
     db.lastAgent = a;
-    save();
+    db.audioRouting = false;
+    safeSave();
+    restoreMode(a);
     setAgent(a);
     setAuto(false);
   };
@@ -526,7 +503,8 @@ function App() {
         0,
         10,
       );
-    save();
+    if (!explicit) db.audioRouting = false;
+    safeSave();
     if (!explicit) setAuto(false);
     add("Model", agent + " / " + (model || "default") + effortLabel(effort));
   };
@@ -574,7 +552,7 @@ function App() {
     add,
     work,
     set,
-    save,
+    save: safeSave,
     db,
   });
   const shortcuts = primary;
@@ -650,7 +628,7 @@ function App() {
         );
       db.voiceEngine = choice.engine;
       db.voiceLanguage = choice.engine === "apple" ? undefined : choice.id;
-      save();
+      safeSave();
       add("Dictation", choice.label + " · Ctrl+R to record");
     };
     if (arg)
@@ -689,11 +667,17 @@ function App() {
       (_, i) => choices[i][1](),
     );
   }
+  const [wheelMode, setWheelMode] = useState(true);
+  const drag = React.useRef(null);
+  const [highlight, highlightText] = useState(null);
+  function clearSelection() {
+    drag.current = null;
+    highlightText(null);
+  }
   function toggleMouse(enabled) {
-    db.mouseScroll = enabled;
-    save();
+    clearSelection();
+    setWheelMode(enabled);
     process.stdout.write(mouseMode(enabled));
-    redraw((n) => n + 1);
   }
   async function pickFile() {
     if (process.platform !== "darwin") {
@@ -750,6 +734,48 @@ function App() {
   useInput(React.useCallback((s, k) => keyboard.current?.(s, k), []));
   React.useLayoutEffect(() => {
     keyboard.current = (s, k) => {
+      const pointer = /^\x1b?\[<(0|32);(\d+);(\d+)([Mm])$/.exec(s);
+      if (pointer) {
+        const col = Number(pointer[2])-1, row = Number(pointer[3])-1;
+        const release = pointer[4] === "m";
+        if (!release && pointer[1] === "0") {
+          clearSelection();
+          if (row === size.rows-1) return setScrollOffset(0);
+          if (showFiles && col >= size.cols-paneWidth) {
+            if (row >= 1 && row <= Math.min(touchedFiles.length, Math.max(3, Math.floor(viewRows / 3)))) {
+              setFileIdx(row - 1);
+              const file = touchedFiles[row - 1].path;
+              if (existingFile(file)) void openEditor(file).catch(e=>add("Editor",advice(e)));
+              else add("Editor", "This session recorded " + file + ", but it is no longer on disk.");
+            }
+            return;
+          }
+          if (!welcome && row>=0 && row<visibleLines.length)
+            drag.current = {anchor:{row,col}, lines:visibleLines};
+          return;
+        }
+        if (!drag.current) return;
+        const {anchor,lines} = drag.current;
+        const end = {row:Math.max(0,Math.min(row,lines.length-1)),col:Math.max(0,col)};
+        if (release) drag.current = null;
+        if (anchor.row===end.row && anchor.col===end.col) {
+          highlightText(null);
+          const target = release && clickedFile(lines[row] || "",col);
+          if (target) void openEditor(target).catch(e=>add("Editor",advice(e)));
+          return;
+        }
+        const selected = selectionRows(lines,anchor,end);
+        highlightText({...selected,lines});
+        if (release && selected.text.trim()) {
+          try { copyToClipboard(selected.text); }
+          catch { add("Clipboard","Copy failed. Use /mouse select for native selection."); }
+        }
+        return;
+      }
+      if (highlight || drag.current) {
+        clearSelection();
+        if (k.escape || (k.ctrl && ["c","y"].includes(s))) return;
+      }
       if (k.ctrl && s === "y" && !dialog) {
         copy("answer");
         return;
@@ -761,29 +787,10 @@ function App() {
         app.exit();
         return;
       }
-      if (k.ctrl && s === "b") return toggleMouse(db.mouseScroll === false);
+
       const wheel = s.match(/^\x1b?\[<(64|65);\d+;\d+M$/);
       if (wheel) {
         scrollChat(wheel[1] === "64" ? 3 : -3);
-        return;
-      }
-      const click = s.match(/^\x1b?\[<0;(\d+);(\d+)M$/);
-      if (click) {
-        const col = Number(click[1]),
-          row = Number(click[2]);
-        if (row >= size.rows) {
-          setScrollOffset(0);
-          return;
-        }
-        if (
-          showFiles &&
-          col > size.cols - paneWidth &&
-          row >= 2 &&
-          row < 2 + touchedFiles.length
-        ) {
-          setFileIdx(row - 2);
-          return;
-        }
         return;
       }
       if (
@@ -804,6 +811,12 @@ function App() {
       )
         return stopTurn(true);
       const modal = dialogs.current.length || dialog;
+      // Terminals can translate wheel events into plain arrow keys.
+      if (!modal && !menu && !suggestions.length && !k.ctrl && !k.shift &&
+          !k.meta && (k.upArrow || k.downArrow)) {
+        scrollChat(k.upArrow ? 1 : -1);
+        return;
+      }
       const chatPage = modal && k.ctrl && (s === "p" || s === "n");
       if (chatPage || ((k.pageUp || k.pageDown) && !modal)) {
         scrollChat(
@@ -843,7 +856,7 @@ function App() {
         }
         return;
       }
-      if (suggestions.length && (k.upArrow || k.downArrow)) {
+      if (!k.shift && suggestions.length && (k.upArrow || k.downArrow)) {
         selectCommand((i) =>
           moveSelection(i, k.upArrow ? -1 : 1, suggestions.length),
         );
@@ -887,7 +900,7 @@ function App() {
         }
       }
       if ((k.tab && k.shift) || s === "\x1b[Z" || s === "\x1b[9;2u") {
-        changeMode((current) => cycle(agent, current));
+        changeMode(cycle(agent, selectedAccess));
         return;
       }
       if (k.tab) return actions();
@@ -1055,12 +1068,13 @@ function App() {
       if (cmd === "/mouse") {
         if (arg && !["scroll", "select"].includes(arg))
           return add("Mouse", "Use /mouse scroll or /mouse select.");
-        toggleMouse(arg ? arg === "scroll" : !db.mouseScroll);
+        const enabled = arg !== "select";
+        toggleMouse(enabled);
         return add(
           "Mouse",
-          db.mouseScroll
-            ? "Wheel scrolling enabled. Use /mouse select for drag selection."
-            : "Drag to highlight text. Use Cmd+C on macOS or Ctrl+Shift+C on Linux. PgUp/PgDn scroll.",
+          enabled
+            ? "Drag to highlight and copy. Scroll with the wheel."
+            : "Native terminal selection enabled. Use /mouse to restore Tria selection and wheel scrolling.",
         );
       }
       if (cmd === "/update") {
@@ -1084,7 +1098,7 @@ function App() {
             delete db.editor;
             delete process.env.TRIA_IDE;
           } else process.env.TRIA_IDE = db.editor = name;
-          save();
+          safeSave();
           add("Editor", name + " · Ctrl+E opens the selected file");
         };
         return arg ? apply(arg) : pick("Open files with", choices, apply);
@@ -1115,14 +1129,16 @@ function App() {
       if (cmd === "/undo") {
         if (access === "plan")
           throw Error("Leave Plan mode before restoring files.");
-        return add("Undo", await undo(session, ask));
+        const message = await undo(session, ask);
+        refreshTouched();
+        return add("Undo", message);
       }
       if (cmd === "/rename") {
         if (!session.turns.length)
           return add("History", "Send a message before naming this chat.");
         if (!arg) return set("/rename ");
         session.name = arg.slice(0, 100);
-        save();
+        safeSave();
         return add("Chat renamed", session.name);
       }
       if (cmd === "/export") {
@@ -1130,6 +1146,7 @@ function App() {
         const file = arg || "tria-chat-" + Date.now() + ".md";
         if (inspect(file) !== null)
           throw Error("Export destination already exists.");
+        fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(
           file,
           "# " +
@@ -1154,22 +1171,21 @@ function App() {
         )
           return;
         db.sessions = db.sessions.filter((s) => s !== session);
-        db.freshChat = true;
-        save();
-        session = { turns: [], notes: "" };
+        safeSave();
+        switchChat();
         remember([]);
         write([]);
         trusted.current = "";
-        changeMode((current) => (current === "plan" ? "plan" : "manual"));
+        restoreMode();
         discard(files);
         queue([]);
         return add("Deleted", "Started a new chat.");
       }
       if (cmd === "/tools" || cmd === "/settings") {
-        const names = Object.keys(settingsCommands);
+        const names = ["parallel", ...Object.keys(settingsCommands)];
         return pick(
           "More tools",
-          names.map((k) => ("/" + k).padEnd(13) + settingsCommands[k]),
+          names.map((k) => ("/" + k).padEnd(13) + allCommands[k]),
           (_, i) => void submitRef.current("/" + names[i], true),
         );
       }
@@ -1251,7 +1267,7 @@ function App() {
         );
       if (cmd === "/detach") {
         session.native = {};
-        save();
+        safeSave();
         return add(
           "Detached",
           "Retained chat history. New native threads will start next turn.",
@@ -1259,7 +1275,7 @@ function App() {
       }
       if (cmd === "/reject") {
         delete session.pendingPlan;
-        save();
+        safeSave();
         return add("Plan discarded", "No implementation started.");
       }
       if (cmd === "/checkpoint" || cmd === "/snapshot") {
@@ -1330,25 +1346,77 @@ function App() {
       if (cmd.startsWith("/") && agents.includes(cmd.slice(1)))
         return switchTo(cmd.slice(1));
       if (cmd === "/auto") {
+        db.audioRouting = !auto;
+        safeSave();
         setAuto(!auto);
         return add(
-          "Auto routing",
+          "Audio routing " + (!auto ? "enabled" : "disabled") + " · /mode auto controls permissions",
           "Audio → Google · other turns → selected installed agent. No silent retries.",
         );
       }
       if (cmd === "/roles") return settings();
       if (cmd === "/parallel") {
-        if (!arg) return set("/parallel ");
-        const candidates = installed.filter((a) => a !== "free");
-        if (!candidates.length) throw Error("No installed agents found.");
+        const task = arg || await ask({
+          title: "Parallel · What should each agent do?",
+          details: "Each agent starts from the latest Git commit in a separate worktree. Uncommitted edits are excluded.\nExample: Find and fix the failing tests.",
+          free: true,
+        });
+        let parallelMode = access;
+        if (access === "manual") {
+          const choice = await ask({
+            title: "Parallel · Choose permissions for this run",
+            details: "Parallel cannot approve individual edits in Manual mode. Your saved mode will stay Manual.",
+            items: [
+              "Plan · compare read-only reviews",
+              "Accept edits · agents can edit temporary worktrees",
+              "Cancel",
+            ],
+          });
+          if (choice !== 0 && choice !== 1) return;
+          parallelMode = choice === 0 ? "plan" : "edits";
+        }
+        const candidates = installed.filter(
+          (a) => a !== "free" && supported(a).includes(parallelMode),
+        );
+        if (!candidates.length) throw Error("No installed agents support " + parallelMode + " for /parallel.");
+        const picked = candidates.slice(0, 3);
+        const start = await ask({
+          title: "Parallel · " + parallelMode + " · " + picked.length + " agent" + (picked.length === 1 ? "" : "s"),
+          details: task + "\n" + picked.map(a => a + " / " + (db.choices[a] || "default")).join("\n") +
+            "\nEach runs separately from Git HEAD and uses its own quota. " +
+            (parallelMode === "plan" ? "Review only." : "Choose one patch to apply or discard all."),
+          items: ["Run " + (picked.length === 1 ? "one agent" : "in parallel"), "Cancel"],
+        });
+        if (start !== 0) return;
+        const route = picked.includes("claude") ? claudeRoute() : "";
+        if (route && trusted.current !== route) {
+          const choice = await ask({
+            title:
+              "Claude Code · " +
+              route +
+              "\nSend this project context and attachments through your configured gateway?",
+            items: ["Cancel", "Use gateway for this chat"],
+          });
+          if (choice !== 1) {
+            set(input);
+            return;
+          }
+          trusted.current = route;
+        }
         controller = new AbortController();
+        controller.permission = parallelMode;
+        if (parallelMode === "full") restoreMode();
         startedTask = true;
         setLiveSteps([]);
         setStartedAt(Date.now());
-        add("You", input);
+        const request = "/parallel " + task;
+        add("You", request);
+        work("Preparing isolated Git worktrees…");
         const result = await runParallel({
-          task: arg,
-          agents: candidates.slice(0, 3),
+          permissionGuard,
+          access: parallelMode,
+          task,
+          agents: picked,
           models: db.choices,
           signal: controller.signal,
           ask,
@@ -1363,6 +1431,7 @@ function App() {
         for (const item of result.ok) {
           add(
             "PARALLEL · " + item.a + (item.files.length ? ` (${item.files.length} files)` : ""),
+            (item.diff ? "Temporary worktree · Choose Apply to bring these changes into your project.\n\n" : "") +
             item.res.text + (item.diff ? "\n\n```diff\n" + item.diff.slice(0, 4000) + "\n```" : ""),
             true,
           );
@@ -1370,8 +1439,16 @@ function App() {
         for (const fail of result.failed) {
           add("PARALLEL · " + fail.a + " failed", fail.error);
         }
+        controller.signal.throwIfAborted();
+        if (result.ok.length) {
+          session.agent = agent;
+          for (const item of result.ok)
+            session.turns.push({at: Date.now(), q: request, role:"review", workflowStep:"Parallel", a:item.a, model:db.choices[item.a] || "", text:item.res.text || "", usage:item.res.usage});
+          db.sessions = [session, ...db.sessions.filter(s => s !== session)];
+          safeSave();
+        }
         const withDiff = result.ok.filter((x) => x.diff.trim());
-        if (withDiff.length) {
+        if (parallelMode !== "plan" && withDiff.length) {
           const choice = await ask({
             title: "Apply changes from a parallel worktree?",
             items: [
@@ -1380,21 +1457,29 @@ function App() {
             ],
           });
           if (choice >= 1) {
-            result.apply(withDiff[choice - 1].diff);
-            void refreshTouched();
-            add("Parallel", "Applied changes from " + withDiff[choice - 1].a + ".");
+            finishChanges = beginChanges(session, request);
+            const chosen = withDiff[choice - 1];
+            result.apply(chosen.diff);
+            const links = chosen.files.filter(file => existingFile(file)).map(file =>
+              "[" + file.replace(/[\[\]\r\n]/g, " ") + "](" +
+              encodeURIComponent(file).replaceAll("(", "%28").replaceAll(")", "%29") + ")"
+            );
+            add("Parallel", ["Applied changes from " + chosen.a + ".", ...links].join("\n"), true);
           }
         }
         return;
       }
       if (cmd === "/workflow" && arg.startsWith("export ")) {
+        if (access === "plan")
+          throw Error("Leave Plan mode before exporting.");
         const name = arg.slice(7).trim();
         const json = exportWorkflow(db.flows, name);
         const cleanName = name.replace(/^\//, "");
         const relFile = cleanName + ".tria-workflow.json";
-        const outFile = inspect(relFile).absolute;
-        fs.writeFileSync(outFile, json + "\n", { flag: "wx", mode: 0o600 });
-        return add("Exported /" + cleanName, outFile + "\n\n" + json);
+        if (inspect(relFile) !== null)
+          throw Error("Export destination already exists: " + relFile);
+        fs.writeFileSync(relFile, json + "\n", { flag: "wx", mode: 0o600 });
+        return add("Exported /" + cleanName, relFile + "\n\n" + json);
       }
       if (cmd === "/workflow" && arg.startsWith("import ")) {
         const target = arg.slice(7).trim();
@@ -1414,7 +1499,7 @@ function App() {
         });
         if (ok !== 1) return;
         db.flows[parsed.name] = parsed.steps;
-        save();
+        safeSave();
         return add("Imported /" + parsed.name, "Run /" + parsed.name + " [task]");
       }
       if (
@@ -1432,6 +1517,7 @@ function App() {
             set,
             settings,
             work,
+            parallel: () => submit("/parallel", true),
             start: arg === "new",
           });
         } catch (error) {
@@ -1453,7 +1539,7 @@ function App() {
           requested,
         );
         db.roles[r] = { a, model: id, effort };
-        save();
+        safeSave();
         return settings(r === "improve");
       }
       if (cmd === "/rules" || cmd === "/md") return docs();
@@ -1483,19 +1569,6 @@ function App() {
           "SKILLS",
           names.map((n) => "/" + n),
           (_, i) => set("/" + names[i] + " "),
-        );
-      }
-      if (cmd === "/themes" || cmd === "/theme") {
-        const apply = (name) => {
-          db.theme = name;
-          [purple, mint] = themes[name];
-          paint(name);
-          save();
-        };
-        return pick(
-          "COLOR THEME",
-          Object.keys(themes).map((n) => n + (n === theme ? "   ●" : "")),
-          (_, i) => apply(Object.keys(themes)[i]),
         );
       }
       if (cmd === "/attach" && !arg) return attachments();
@@ -1544,22 +1617,18 @@ function App() {
       }
       if (cmd === "/new" || cmd === "/clear") {
         set("");
-        setAuto(false);
         stream("");
         setScrollOffset(0);
-        if (cmd === "/clear") {
-          resetScreen((v) => v + 1);
-          write([]);
-        }
+        resetScreen((v) => v + 1);
+        write([]);
 
-        changeMode((current) => (current === "plan" ? "plan" : "manual"));
-        session = { turns: [], notes: "" };
+        restoreMode();
+        switchChat();
         remember([]);
         trusted.current = "";
         discard(files);
         queue([]);
-        db.freshChat = true;
-        save();
+        safeSave();
         return add(
           "Fresh chat",
           "Next message starts a new provider thread. Usage totals stay unchanged. Earlier chats are in /resume.",
@@ -1581,27 +1650,25 @@ function App() {
             (s) => s.name || s.turns[0]?.q.slice(0, 55) || "Untitled",
           ),
           (_, i) => {
-            session = matches[i];
-            delete db.freshChat;
+            switchChat(matches[i]);
             db.sessions = [
               session,
               ...db.sessions.filter((s) => s !== session),
             ];
-            save();
+            safeSave();
             write([]);
             remember(historyOf(session));
             trusted.current = "";
-            changeMode((current) => (current === "plan" ? "plan" : "manual"));
-            setAuto(false);
             if (
               session.agent &&
               session.agent !== "free" &&
               installed.includes(session.agent)
             ) {
               db.lastAgent = session.agent;
-              save();
+              safeSave();
+              restoreMode(session.agent);
               setAgent(session.agent);
-            }
+            } else restoreMode();
             discard(files);
             queue([]);
             let previous;
@@ -1628,7 +1695,7 @@ function App() {
       if (cmd === "/context") {
         if (arg) {
           session.notes = arg === "clear" ? "" : arg;
-          save();
+          safeSave();
         }
         return add(
           "Shared notes",
@@ -1754,11 +1821,11 @@ function App() {
       for (const item of files) guard.assert(item.f);
       const shared = fs.existsSync("TRIA.md") ? readDoc("TRIA.md", 24000) : "";
       controller = new AbortController();
-      controller.permission = planning ? "plan" : access;
+      controller.permission = access;
       startedTask = true;
       controller.task = input;
       work("Starting…");
-      if (access === "full") changeMode("manual");
+      if (access === "full") restoreMode();
       if (approving) {
         const missing = session.pendingPlan.files?.filter(
           (f) => !files.some((x) => path.basename(x.f) === f),
@@ -1792,7 +1859,7 @@ function App() {
         steps,
         signal: controller.signal,
         mode: db.improve,
-        access,
+        access: planning ? "plan" : access,
         ask,
         approved: approving ? session.pendingPlan.text : undefined,
         async checkpoint(hasCode) {
@@ -1819,14 +1886,14 @@ function App() {
           });
           if (i === 2) {
             delete session.pendingPlan;
-            save();
+            safeSave();
             add("Rejected", "No implementation started.");
           }
           if (i === 0) add("Plan saved", "Use /approve when ready.");
           return i === 1 ? "approve" : "hold";
         },
         work(label, permission) {
-          if (permission) controller.permission = permission;
+          controller.readStep = permission === "plan" && access !== "plan";
           work(label);
           if (label) {
             turnStartedAt = Date.now();
@@ -1860,7 +1927,18 @@ function App() {
             else stageEvents.push(step);
             setLiveSteps([...stageEvents]);
           }
-          if (step.lines && showFiles) void refreshTouched();
+          if (
+            step.lines && step.detail &&
+            ["File changed", "File removed"].includes(step.title) &&
+            !guard.blocked(step.detail)
+          ) {
+            const entry = {
+              path: step.detail,
+              status: step.title === "File removed" ? "D" : "M",
+              diff: step.lines.join("\n"),
+            };
+            setTouchedFiles(prev => [...prev.filter(f => f.path !== entry.path), entry]);
+          }
         },
         onTurn(turn) {
           stageEvents = [];
@@ -1880,10 +1958,8 @@ function App() {
               ?.filter((s) => !["Thinking", "Progress"].includes(s.title))
               .map(({ title, detail }) => ({ title, detail })),
           });
-          delete db.freshChat;
           db.sessions = [session, ...db.sessions.filter((s) => s !== session)];
-          save();
-          void refreshTouched();
+          safeSave();
           const secs = Math.max(
             1,
             Math.floor((Date.now() - turnStartedAt) / 1000),
@@ -1929,6 +2005,7 @@ function App() {
       // Keep pasted attachment links valid until the session exits.
       if (!queued) queue([]);
     } catch (e) {
+      if (!startedTask && cmd === "/parallel" && e.message.startsWith("Cancelled")) return;
       if (startedTask && controller.signal.aborted) {
         add(
           "Stopped",
@@ -1980,7 +2057,7 @@ function App() {
         setLiveSteps([]);
         setStartedAt(0);
         controller = null;
-        void refreshTouched();
+        refreshTouched();
       } else if (route === "turn" && !controller) work("");
     }
   }
@@ -1990,7 +2067,7 @@ function App() {
   const active = selection % suggestions.length || 0;
   const page = Math.min(6, Math.max(2, size.rows - 13));
   const first = Math.max(0, Math.min(active - 2, suggestions.length - page));
-  const skillColor = theme === "Light" ? "#9a6700" : "#f5b971";
+  const skillColor = "#f5b971";
   const loadedModelsLabel = installed.length
     ? installed
         .map((a) => a + ": " + (db.choices[a] || "default"))
@@ -2047,7 +2124,6 @@ function App() {
         format,
         models: welcomeModels,
         busy,
-        theme,
       }),
     [
       log,
@@ -2058,7 +2134,6 @@ function App() {
       dialog,
       size.cols,
       paneWidth,
-      theme,
       welcomeModels,
       busy,
     ],
@@ -2089,11 +2164,12 @@ function App() {
               models={welcomeModels}
             />
           ) : (
-            visibleLines.map((line, i) => (
-              <Text key={startIdx + i} wrap="truncate">
-                {line || " "}
-              </Text>
-            ))
+            (highlight?.lines || visibleLines).map((line, i) => {
+              const mark = highlight?.rows.get(i);
+              return <Text key={startIdx + i} wrap="truncate">
+                {mark ? <>{mark.left}<Text backgroundColor="#8be4dd" color="#10111b">{mark.middle || " "}</Text>{mark.right}</> : line || " "}
+              </Text>;
+            })
           )}
         </Box>
         {showFiles && (
@@ -2114,7 +2190,7 @@ function App() {
         <Box flexDirection="column" paddingX={1}>
           {files.map((x, i) => (
             <Text key={i} color="yellow">
-              ＋ {fileLink(x.f, safe(path.basename(x.f)))} · {x.type}
+              ＋ {styleLinks(fileLink(x.f, safe(path.basename(x.f))))} · {x.type}
               {i === files.length - 1 && (
                 <Text dimColor> · ⌫ remove last · Ctrl+A manage</Text>
               )}
@@ -2128,7 +2204,7 @@ function App() {
               color={mint}
               width={size.cols - 6}
               rows={dialogRows}
-              wheelMode={db.mouseScroll !== false}
+              wheelMode={wheelMode}
               onPasteCommand={pasteText}
               pageChat={(up) =>
                 scrollChat((up ? 1 : -1) * Math.max(1, viewRows - 1))
@@ -2224,7 +2300,6 @@ function App() {
                         : undefined
                     }
                     history={sentHistory}
-                    browsingCommands={suggestions.length > 0}
                     onChange={(v) => {
                       selectCommand(0);
                       set(v);
@@ -2242,8 +2317,8 @@ function App() {
                     placeholder={
                       busy
                         ? "Type to queue next message…"
-                        : "Ask anything…  / commands · Ctrl+A attach · Ctrl+R talk · Ctrl+B " +
-                          (db.mouseScroll !== false ? "select" : "wheel")
+                        : "Ask anything…  / commands · Ctrl+A attach · Ctrl+R talk" +
+                          (wheelMode ? " · Drag to copy" : " · Native selection")
                     }
                   />
                 )}
@@ -2296,7 +2371,7 @@ function App() {
         )}
         mode={
           busy && controller?.permission
-            ? controller.permission
+            ? controller.permission + (controller.readStep ? " · read step" : "")
             : selectedAccess
         }
         improve={db.improve}
@@ -2346,12 +2421,8 @@ else if (process.argv[2] === "--usage") {
 } else if (!process.stdin.isTTY)
   console.error("Run tria in an interactive terminal.");
 else {
-  const enterShell = () =>
-    process.stdout.write(
-      "\x1b[?1049h" + mouseMode(db.mouseScroll !== false) + "\x1b[2J\x1b[H",
-    );
-  const leaveShell = () =>
-    process.stdout.write("\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l");
+  const enterShell = () => process.stdout.write(enterChat);
+  const leaveShell = () => process.stdout.write(leaveChat);
   process.on("exit", leaveShell);
   do {
     pending = null;

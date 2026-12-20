@@ -7,6 +7,7 @@ import { run, installed } from "../agents/engines.mjs";
 import { discard, forAgent } from "./media.mjs";
 import { promptFor, preserveDetails } from "./prompts.mjs";
 import { tree } from "./project.mjs";
+import { redact } from "./tools.mjs";
 import { updateRecord, formatRecord } from "./record.mjs";
 
 const LIMIT_RE =
@@ -163,7 +164,10 @@ export async function runWorkflow({
           {
             mode: manual ? "plan" : permission,
             // Preserve native edit restrictions while routing shell requests to the user.
-            manualCommands: access === "manual" && role !== "improve",
+            manualCommands:
+              role !== "improve" &&
+              access !== "plan" &&
+              (manual || role === "review"),
             effort,
             id: prior?.id,
             ask,
@@ -209,7 +213,7 @@ export async function runWorkflow({
         ];
         work("");
         stream("");
-        const summary = String(err.message || err).slice(0, 220);
+        const summary = redact(String(err.message || err)).slice(0, 220);
         const rec = session.record;
         const handoffHint = rec?.objective
           ? `\nContext transferring: "${rec.objective.slice(0, 60)}"` +

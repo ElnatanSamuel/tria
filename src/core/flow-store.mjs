@@ -7,7 +7,12 @@ function write(file, flows) {
     flag: "wx",
     mode: 0o600,
   });
-  fs.renameSync(temp, file);
+  try {
+    fs.renameSync(temp, file);
+  } catch (e) {
+    fs.rmSync(temp, { force: true });
+    throw e;
+  }
 }
 function read(file) {
   const flows = JSON.parse(fs.readFileSync(file, "utf8"));

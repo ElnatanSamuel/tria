@@ -33,9 +33,6 @@ export async function updateInstall(arg, ask) {
     env: {
       ...process.env,
       TRIA_RTK: "0",
-      TRIA_WINDOW: fs.existsSync(path.join(home, "node_modules/@xterm/xterm"))
-        ? "1"
-        : "0",
     },
   });
   return "Installed " + pkg.version + ". Restart Tria.";

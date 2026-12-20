@@ -8,7 +8,6 @@ export default function Prompt({
   onChange,
   onSubmit,
   history = [],
-  browsingCommands = false,
 }) {
   const recall = useRef({ offset: 0, draft: "" });
   const buffer = useRef(value);
@@ -52,9 +51,8 @@ export default function Prompt({
     )
       return;
     if (
-      !k.ctrl &&
+      k.shift && !k.ctrl && !k.meta &&
       (k.upArrow || k.downArrow) &&
-      !browsingCommands &&
       history.length
     ) {
       const state = recall.current;
@@ -70,6 +68,7 @@ export default function Prompt({
 
       return;
     }
+    if (k.upArrow || k.downArrow) return;
     if (!k.leftArrow && !k.rightArrow) recall.current.offset = 0;
     if ((k.ctrl && s === "u") || s === "\x15") {
       buffer.current = "";

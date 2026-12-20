@@ -1,4 +1,4 @@
-import { fileLink } from "./links.mjs";
+import { fileLink, styleLinks } from "./links.mjs";
 import React from "react";
 import { Box, Text } from "ink";
 import { knot, showKnot } from "../core/brand.mjs";
@@ -139,12 +139,12 @@ export function FilesPane({ files, index, accent, width, height, safe }) {
     >
       <Box justifyContent="space-between">
         <Text bold color={accent}>
-          Touched ({files.length})
+          Session ({files.length})
         </Text>
-        <Text dimColor>Shift+↑↓ · Ctrl+O</Text>
+        <Text dimColor>Ctrl+↑↓ · Ctrl+O</Text>
       </Box>
       {!files.length ? (
-        <Text dimColor>No modified files yet.</Text>
+        <Text dimColor>No changes in this chat.</Text>
       ) : (
         <>
           {files.slice(0, listRows).map((f, i) => {
@@ -165,7 +165,7 @@ export function FilesPane({ files, index, accent, width, height, safe }) {
                 color={active ? "#10111b" : undefined}
               >
                 {active ? "› " : "  "}
-                {f.status} {fileLink(f.path, shortName)}
+                {f.status} {styleLinks(fileLink(f.path, shortName))}
                 {stats}
               </Text>
             );

@@ -5,6 +5,7 @@ import { stopGroup } from "../core/controls.mjs";
 import { codexTurn } from "./codex-turn.mjs";
 import { cliFlags, claudeControl } from "./interaction.mjs";
 import { policy } from "../core/project.mjs";
+import { redact } from "../core/tools.mjs";
 import { envFor, root as claudeHome } from "./profiles.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -21,9 +22,10 @@ export function refreshProviders() {
   installed.splice(0, installed.length, ...agents.filter((a) => detect(a)));
 }
 refreshProviders();
-export const exec = async (a, args, raw = false, signal) => {
+export const exec = async (a, args, raw = false, signal, cwd) => {
   const output = (
     await promisify(execFile)(a, args, {
+      ...(cwd ? { cwd } : {}),
       signal,
       env: envFor(a),
       timeout: 15000,
@@ -106,9 +108,9 @@ export async function models(a) {
     }
     const bin = google ? "gemini" : "claude";
     try {
-      const help = await exec(bin, ["--help"]);
+      const help = await exec(bin, ["--help"], false, undefined, os.tmpdir());
       if (/^\s+models\s+.*list/im.test(help)) {
-        const result = await exec(bin, ["models", "list"]);
+        const result = await exec(bin, ["models", "list"], false, undefined, os.tmpdir());
         names.push(...(result.match(/\b(?:gemini|claude)-[\w.-]+/gi) || []));
       }
     } catch {}
@@ -343,6 +345,8 @@ export function run(
       a === "free" ? "claude" : a,
       args,
       options?.mode,
+      process.platform,
+      options?.cwd,
     );
     const finishChanges =
       options?.onStep && options.mode !== "plan"
@@ -587,7 +591,7 @@ export function run(
       if (code !== 0 || !text.trim() || failure)
         return reject(
           Error(
-            String(failure || err || "No reply. Check CLI version and login."),
+            redact(failure || err || "No reply. Check CLI version and login."),
           ),
         );
       resolve({

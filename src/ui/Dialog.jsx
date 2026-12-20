@@ -149,8 +149,8 @@ export default function Dialog({
             "  "
           : ""}
         {free ? "Enter submit" : "↑↓ select  Enter confirm"} Esc cancel{" "}
-        {last ? "Ctrl+P/N chat" : "PgUp/Dn chat"} · Ctrl+B{" "}
-        {wheelMode ? "select" : "wheel"}
+        {last ? "Ctrl+P/N chat" : "PgUp/Dn chat"}
+        {wheelMode ? " · Drag chat to copy" : ""}
       </Text>
     </Box>
   );

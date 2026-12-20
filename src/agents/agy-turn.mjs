@@ -1,4 +1,4 @@
-import { readCommand } from "./interaction.mjs";
+import { readCommand, scopedApproval } from "./interaction.mjs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { envFor } from "./profiles.mjs";
@@ -20,7 +20,12 @@ export async function permissionReply(
   const toolLabel = tool.title || tool.kind || "tool";
   const key = permissionKey(tool.kind || toolLabel, {
     title: tool.title,
+    locations: tool.locations,
     rawInput: tool.rawInput,
+    command:
+      tool.kind === "execute"
+        ? (tool.rawInput?.CommandLine ?? tool.rawInput?.command ?? tool.title)
+        : undefined,
   });
   const fail = (reason) => {
     onDeny?.(reason);
@@ -44,7 +49,8 @@ export async function permissionReply(
           ". Use a file search or read tool.",
       );
   }
-  if (scopeOpts?.guard?.isAllowed(key, scopeOpts.taskRules))
+  const approval = scopedApproval(key, scopeOpts);
+  if (approval.allowed)
     return { outcome: { outcome: "selected", optionId: once.optionId } };
   const rawDetails = JSON.stringify(
     { action: tool.title, locations: tool.locations, input: tool.rawInput },
@@ -56,32 +62,28 @@ export async function permissionReply(
   if (rawDetails.length > 12000)
     return fail("Request too large to review. Ask for a smaller operation.");
   const details = rawDetails;
-  const items = scopeOpts?.guard
-    ? [
-        "Deny",
-        "Allow once",
-        "Allow for this task",
-        "Allow for this session",
-        ...(key.startsWith("cmd:") ? ["Always allow this exact command"] : []),
-      ]
-    : ["Deny", "Allow once"];
   const choice = await ask({
     title:
       manualCommands && tool.kind === "execute"
-        ? "Antigravity · Run command once? May change files"
+        ? "Antigravity · Run command? May change files"
         : (mode === "plan" && !["read", "search", "fetch"].includes(tool.kind)
             ? "Antigravity (plan mode) · "
             : "Antigravity · ") + toolLabel,
     details,
-    items,
+    items: approval.items,
   });
-  if (choice >= 1) {
-    const scope = [null, "once", "task", "session", "always"][choice];
-    if (scope && scopeOpts?.guard)
-      scopeOpts.guard.grant(key, scope, scopeOpts.taskRules);
+  if (approval.accept(choice)) {
     return { outcome: { outcome: "selected", optionId: once.optionId } };
   }
   return fail("Permission denied for " + toolLabel + ".");
+}
+
+// ACP selects its mode via session/set_mode after the session opens.
+// The interactive CLI's --mode flag is not accepted by agy acp.
+export function acpArgs(mode) {
+  const args = ["acp", "--stdio"];
+  if (mode === "full") args.push("--dangerously-skip-permissions");
+  return args;
 }
 
 export async function agyTurn({
@@ -101,10 +103,8 @@ export async function agyTurn({
   cwd,
 }) {
   signal.throwIfAborted();
-  const args = ["acp", "--stdio"];
-  if (mode === "plan") args.push("--mode", "plan");
-  else if (mode === "full") args.push("--dangerously-skip-permissions");
-  const [bin, argv] = launch("agy", args, mode);
+  const args = acpArgs(mode);
+  const [bin, argv] = launch("agy", args, mode, process.platform, cwd);
   const child = spawn(bin, argv, {
     cwd: cwd || process.cwd(),
     detached: true,
@@ -156,7 +156,7 @@ export async function agyTurn({
   function start() {
     setup = false;
     clearTimeout(timer);
-    if (onStep && mode !== "plan") finishChanges = watchChanges(step);
+    if (onStep && mode !== "plan") finishChanges = watchChanges(step, { cwd });
     expected = 5;
     rpc(5, "session/prompt", {
       sessionId,
@@ -273,7 +273,7 @@ export async function agyTurn({
       if (expected === 1) {
         expected = 2;
         rpc(2, id ? "session/load" : "session/new", {
-          cwd: process.cwd(),
+          cwd: cwd || process.cwd(),
           mcpServers: [],
           ...(id ? { sessionId: id } : {}),
         });

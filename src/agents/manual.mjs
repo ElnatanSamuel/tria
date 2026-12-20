@@ -43,7 +43,13 @@ export function inspect(file) {
   )
     throw Error("Invalid project path.");
   const absolute = path.resolve(file);
-  if (!absolute.startsWith(root + "/") || policy().blocked(file))
+  const rel = path.relative(root, absolute);
+  if (
+    !rel ||
+    rel.startsWith("..") ||
+    path.isAbsolute(rel) ||
+    policy().blocked(file)
+  )
     throw Error("Outside project or excluded.");
   let parent = path.dirname(absolute);
   while (!fs.existsSync(parent)) parent = path.dirname(parent);
@@ -136,7 +142,12 @@ export async function approveEdits(result, ask, onStep, signal) {
         if (inspect(renameTo) !== null)
           throw Error("Rename destination changed.");
         fs.mkdirSync(path.dirname(renameTo), { recursive: true });
-        fs.linkSync(file, renameTo);
+        try {
+          fs.linkSync(file, renameTo);
+        } catch (err) {
+          if (err?.code !== "EXDEV") throw err;
+          fs.copyFileSync(file, renameTo, fs.constants.COPYFILE_EXCL);
+        }
         try {
           fs.unlinkSync(file);
         } catch (err) {

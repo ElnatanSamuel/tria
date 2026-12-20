@@ -55,4 +55,10 @@ export function copyToClipboard(value, run = execFileSync) {
   );
 }
 export const mouseMode = (enabled) =>
-  enabled ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1000l\x1b[?1006l";
+  enabled
+    ? "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+    : "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l";
+
+export const enterChat =
+  "\x1b[?1049h" + mouseMode(true) + "\x1b[?1007h\x1b[2J\x1b[H";
+export const leaveChat = mouseMode(false) + "\x1b[?1007l\x1b[?25h\x1b[?1049l";

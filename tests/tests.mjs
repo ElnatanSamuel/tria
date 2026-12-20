@@ -240,6 +240,8 @@ test("slash picker opens immediately, filters, wraps, and excludes settings", ()
   assert.ok(names.includes("attach"));
   assert.ok(!names.includes("skills"));
   assert.ok(names.includes("workflow"));
+  assert.equal(names[names.indexOf("workflow") + 1], "parallel");
+  assert.deepEqual(slashMatches("/par",commands), ["parallel"]);
   for (const k of Object.keys(settingsCommands)) {
     assert.ok(!names.includes(k));
     assert.ok(!slashMatches("/" + k, commands).includes(k));
@@ -405,6 +407,21 @@ test("scoped permissions isolate task, session and exact-command approvals", asy
   const key = permissionKey("Bash", { command: "npm test" });
   assert.equal(key, "cmd:npm test");
   assert.equal(
+    permissionKey("Edit", { input: { file_path: "src/a.js" } }),
+    "files:src/a.js",
+  );
+  assert.equal(
+    permissionKey("edit", {
+      locations: [{ path: "src/b.js" }],
+      rawInput: { TargetFile: "src/b.js" },
+    }),
+    "files:src/b.js",
+  );
+  assert.notEqual(
+    permissionKey("Edit", { input: { file_path: "src/a.js" } }),
+    permissionKey("Edit", { input: { file_path: ".env" } }),
+  );
+  assert.equal(
     await permission(async () => 2, "Bash", { command: "npm test" }, { guard, taskRules }),
     true,
   );
@@ -439,18 +456,40 @@ test("parallel runs agents in isolated git worktrees and cleans up", async () =>
     git("commit", "-qm", "init");
     const res = await runParallel({
       task: "Edit app.txt",
+      access: "auto",
       agents: ["claude", "codex"],
       cwd,
       signal: new AbortController().signal,
       execute: async (a, m, p, f, sig, st, role, opts) => {
+        assert.equal(opts.mode, "auto");
         fs.writeFileSync(path.join(opts.cwd, "app.txt"), a + "\n");
+        fs.writeFileSync(path.join(opts.cwd, "extra.txt"), "new file  \n");
+        if (a === "claude") {
+          git("-C", opts.cwd, "add", ".");
+          git("-C", opts.cwd, "commit", "-qm", "worktree result");
+        }
         return { a, text: "done " + a };
       },
     });
     assert.equal(res.ok.length, 2);
     assert.equal(fs.readFileSync(path.join(cwd, "app.txt"), "utf8"), "base\n");
     res.apply(res.ok[0].diff);
+    assert.equal(fs.readFileSync(path.join(cwd,"extra.txt"),"utf8"),"new file  \n");
     assert.equal(fs.readFileSync(path.join(cwd, "app.txt"), "utf8"), "claude\n");
+    const plan = await runParallel({
+      task: "Inspect app.txt",
+      agents: ["codex"],
+      access: "plan",
+      cwd,
+      signal: new AbortController().signal,
+      execute: async (a, m, p, f, sig, st, role, opts) => {
+        assert.equal(opts.mode, "plan");
+        assert.equal(role, "review");
+        return { text: "read" };
+      },
+    });
+    assert.equal(plan.ok.length, 1);
+    assert.throws(() => plan.apply(res.ok[0].diff), /Plan mode/);
     assert.equal(git("worktree", "list").split("\n").length, 1);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
@@ -465,11 +504,12 @@ test("readCommand allows safe inspection commands and rejects chains or unsafe f
     "git status",
     "git diff HEAD",
     "find src -maxdepth 2",
-    "rg -n foo src/ | head -n 20",
-    "git log --oneline | head -n 10",
     "tree -L 3",
     "which node",
     "ctags -x --sort=no src/",
+    "git branch -a",
+    "git tag -l",
+    "sort input.txt",
   ])
     assert.equal(readCommand(ok), true, ok);
   for (const bad of [
@@ -477,6 +517,19 @@ test("readCommand allows safe inspection commands and rejects chains or unsafe f
     "find . -delete",
     "find . -exec sh {} ;",
     "git commit -m x",
+    "git branch -D main",
+    "git tag -d v1",
+    "git tag -a v1 -m msg",
+    "sort -o out.txt in.txt",
+    "sort --output=out.txt in.txt",
+    "sort --compress-program=sh in.txt",
+    "ag --pager=sh foo",
+    "bat --pager=sh foo",
+    "git diff --output=out.txt",
+    "git diff --ext-diff",
+    "git grep -O sh foo",
+    "ctags -x -f out.tags",
+    "ctags -x -oout.tags",
     "cat a > b",
     "ls || rm -rf /",
     "rg foo | sh",
@@ -491,4 +544,52 @@ test("formatLimits decodes tabs and renders usage bars", async () => {
   assert.doesNotMatch(out, /\\u0009/);
   assert.match(out, /\[█+░+\]/);
   assert.match(out, /17% left/);
+});
+test("audit security guards strip secrets, block ignored reads/links, and harden sandbox", async () => {
+  const { readCommand } = await import("../src/agents/interaction.mjs");
+  assert.equal(readCommand("cat .env"), false);
+  assert.equal(readCommand("cat ~/.ssh/id_rsa"), false);
+  assert.equal(readCommand("rg secret .env"), false);
+  assert.equal(readCommand("git show HEAD -- .env"), false);
+  assert.equal(readCommand("find .env -type f"), false);
+
+  const prev = {
+    GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+    AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY,
+    NPM_TOKEN: process.env.NPM_TOKEN,
+    DATABASE_URL: process.env.DATABASE_URL,
+  };
+  process.env.GITHUB_TOKEN = "ghp_test";
+  process.env.AWS_SECRET_ACCESS_KEY = "aws_test";
+  process.env.NPM_TOKEN = "npm_test";
+  process.env.DATABASE_URL = "postgres://test";
+  try {
+    const cleaned = envFor("claude");
+    assert.equal(cleaned.GITHUB_TOKEN, undefined);
+    assert.equal(cleaned.AWS_SECRET_ACCESS_KEY, undefined);
+    assert.equal(cleaned.NPM_TOKEN, undefined);
+    assert.equal(cleaned.DATABASE_URL, undefined);
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+
+  const { launch } = await import("../src/agents/activity.mjs");
+  const [cmd, args] = launch("agy", ["acp"], "plan", "darwin", process.cwd());
+  assert.equal(cmd, "/usr/bin/sandbox-exec");
+  assert.match(args[1], /\.ssh/);
+  assert.match(args[1], /\.aws/);
+  assert.match(args[1], /\.gnupg/);
+  assert.match(args[1], /\.tria-cli/);
+
+  const { existingFile } = await import("../src/ui/links.mjs");
+  const secretFile = path.join(process.cwd(), ".env");
+  fs.writeFileSync(secretFile, "SECRET=1\n");
+  try {
+    assert.equal(existingFile(secretFile), undefined);
+  } finally {
+    fs.rmSync(secretFile, { force: true });
+  }
 });

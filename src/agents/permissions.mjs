@@ -22,14 +22,37 @@ export function permissionKey(tool, details) {
       .sort();
     if (paths.length) return "files:" + paths.join(",");
   }
+  if (details && typeof details === "object") {
+    const raw = [];
+    if (Array.isArray(details.locations)) {
+      for (const loc of details.locations)
+        raw.push(typeof loc === "string" ? loc : loc?.path || "");
+    }
+    const keys = ["file_path", "TargetFile", "AbsolutePath", "path", "renameTo"];
+    for (const src of [details, details.input, details.rawInput]) {
+      if (!src || typeof src !== "object") continue;
+      for (const k of keys) if (src[k]) raw.push(src[k]);
+    }
+    const paths = [...new Set(raw.map((x) => String(x || "").trim()).filter(Boolean))].sort();
+    if (paths.length) return "files:" + paths.join(",");
+  }
   const title =
     typeof details === "object" && details?.title ? details.title : "";
   return "tool:" + String(tool || title || "unknown").trim();
 }
 
-export function createPermissionGuard(db, save) {
+export function createPermissionGuard(db, save, onError) {
   db.approvals ??= [];
   const sessionRules = new Set();
+  function persist() {
+    try {
+      save();
+      return true;
+    } catch (e) {
+      onError?.(e);
+      return false;
+    }
+  }
 
   return {
     isAllowed(key, taskRules) {
@@ -47,7 +70,7 @@ export function createPermissionGuard(db, save) {
       else if (scope === "always") {
         if (!db.approvals.includes(key)) {
           db.approvals.push(key);
-          save();
+          if (!persist()) db.approvals.pop();
         }
       }
     },
@@ -61,13 +84,13 @@ export function createPermissionGuard(db, save) {
       if (scope === "session") sessionRules.delete(key);
       else if (scope === "always") {
         db.approvals = db.approvals.filter((x) => x !== key);
-        save();
+        persist();
       }
     },
     clearAll() {
       sessionRules.clear();
       db.approvals = [];
-      save();
+      persist();
     },
   };
 }

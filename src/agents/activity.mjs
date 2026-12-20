@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { execFile, spawnSync } from "node:child_process";
 import { policy } from "../core/project.mjs";
@@ -6,12 +7,19 @@ import { policy } from "../core/project.mjs";
 export function agyLaunch(args, mode, platform = process.platform) {
   return launch("agy", args, mode, platform);
 }
-export function launch(bin, args, mode, platform = process.platform) {
+export function launch(bin, args, mode, platform = process.platform, cwd) {
   if (mode !== "plan" || platform !== "darwin") return [bin, args];
   // Keep the agent and its local server inside the same write restriction.
-  const root = JSON.stringify(fs.realpathSync("."));
-  const profile =
-    "(version 1)(allow default)(deny file-write* (subpath " + root + "))";
+  const root = fs.realpathSync(cwd || ".");
+  const home = os.homedir();
+  const deny = [
+    root,
+    path.join(home, ".ssh"),
+    path.join(home, ".aws"),
+    path.join(home, ".gnupg"),
+    path.join(home, ".tria-cli"),
+  ].map((p) => `(subpath ${JSON.stringify(p)})`);
+  const profile = `(version 1)(allow default)(deny file-write* ${deny.join(" ")})`;
   return [
     "/usr/bin/sandbox-exec",
     [
@@ -133,7 +141,7 @@ export function watchChanges(report, { snapshot = false, cwd } = {}) {
               .split("\n")
               .map((line) => "-" + line),
           });
-          if (!snapshot && ++count >= 6) break;
+          if (!snapshot && async && ++count >= 6) break;
         }
         continue;
       }
@@ -186,7 +194,7 @@ export function watchChanges(report, { snapshot = false, cwd } = {}) {
             lines: preview(result.stdout),
           });
       }
-      if (!snapshot && ++count >= 6) break;
+      if (!snapshot && async && ++count >= 6) break;
     }
   }
   if (snapshot) return flush;

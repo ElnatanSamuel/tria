@@ -1,9 +1,41 @@
 import path from "node:path";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
+import { policy } from "../core/project.mjs";
+
+// Providers return paths, file URLs and editor locations such as foo.ts:4:2.
+export function existingFile(value) {
+  if (typeof value !== "string" || !value || /[\x00-\x1f\x7f]/.test(value))
+    return;
+  try {
+    let file = value;
+    if (file.startsWith("file:")) file = fileURLToPath(file);
+    else if (file.startsWith("~/"))
+      file = path.join(os.homedir(), file.slice(2));
+    const candidates = [file];
+    if (file.includes("%")) {
+      try {
+        candidates.push(decodeURIComponent(file));
+      } catch {}
+    }
+    for (const candidate of candidates) {
+      for (const name of new Set([
+        candidate,
+        candidate.replace(/(?:#L\d+(?:C\d+)?(?:-L?\d+)?|:\d+(?::\d+)?)$/, ""),
+      ])) {
+        if (name && fs.statSync(name, { throwIfNoEntry: false })?.isFile()) {
+          const resolved = path.resolve(name);
+          if (!policy().blocked(resolved)) return resolved;
+        }
+      }
+    }
+  } catch {}
+}
 
 export function fileLink(file, label) {
+  file = existingFile(file);
   if (!file || !label || /[\x00-\x1f\x7f]/.test(file)) return label;
   const url = pathToFileURL(file);
   const editor = (
@@ -29,9 +61,21 @@ export function fileLink(file, label) {
     : scheme
       ? scheme + "://file" + url.pathname
       : url.href;
-  const end = "\x1b" + String.fromCharCode(92);
+  // Ink and wrap-ansi recognize BEL-terminated OSC 8 links as zero-width.
+  // An ESC + backslash terminator leaks URI cells into the adjacent pane.
+  const end = "\x07";
   return "\x1b]8;;" + target + end + label + "\x1b]8;;" + end;
 }
+
+// Apply both styles after wrapping so each line closes its own color and
+// underline, even when a long filename spans multiple terminal rows.
+export function styleLinks(row) {
+  return row.replace(
+    /(\x1b\]8;;[^\x07]+\x07)([^\x07]*?)(\x1b\]8;;\x07)/g,
+    "$1\x1b[96m\x1b[4m$2\x1b[24m\x1b[39m$3",
+  );
+}
+
 export function activityDetail(step, safe) {
   const label = safe(step.detail || "");
   return /^(Reading file|Editing file|File changed)$/.test(step.title)
@@ -48,24 +92,28 @@ export function userMessage(entry, safe) {
 
 export function linkMarkdown(text) {
   return text.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, (raw, label, target) => {
-    try {
-      const file = target.startsWith("file:")
-        ? fileURLToPath(target)
-        : decodeURIComponent(target);
-      if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return raw;
-      return fileLink(file, label);
-    } catch {
-      return raw;
-    }
+    if (/^[a-z]+:\/\//i.test(target) && !target.startsWith("file:")) return raw;
+    const file = existingFile(target);
+    if (file) return fileLink(file, label);
+    // Don't leave a broken file URI for terminal auto-linkers.
+    return target.startsWith("file:") ||
+      target.startsWith("/") ||
+      /\.[a-z0-9]+(?:#L\d+|:\d+)?$/i.test(target)
+      ? label + " (file unavailable)"
+      : raw;
   });
 }
 
 export async function openEditor(file) {
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");
-  if (!file || !fs.statSync(file, { throwIfNoEntry: false })?.isFile())
-    throw Error("Select an existing file in Ctrl+O or use /open PATH.");
-  const absolute = path.resolve(file);
+  const absolute = existingFile(file);
+  if (!absolute)
+    throw Error(
+      file
+        ? "File unavailable on disk: " + file
+        : "Select an existing file in Ctrl+O or use /open PATH.",
+    );
   const editor =
     process.env.TRIA_IDE ||
     (process.env.VSCODE_GIT_ASKPASS_MAIN?.toLowerCase().includes("cursor")
@@ -86,10 +134,17 @@ export async function openEditor(file) {
       ? "Visual Studio Code"
       : null;
   const target = app || auto;
+  const launcherExt = /\.(?:command|terminal|app|sh|tool|workflow|scpt|applescript|webloc)$/i;
+  if (!target && launcherExt.test(absolute))
+    throw Error("Refusing to launch executable file without an editor: " + absolute);
   if (process.platform === "darwin")
     await promisify(execFile)(
       "open",
       target ? ["-a", target, absolute] : [absolute],
     );
-  else await promisify(execFile)(app ? editor : "xdg-open", [absolute]);
+  else
+    await promisify(execFile)(
+      app && editor !== "xcode" ? editor : "xdg-open",
+      [absolute],
+    );
 }

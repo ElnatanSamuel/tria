@@ -3,7 +3,63 @@ import path from "node:path";
 import { watchChanges } from "../agents/activity.mjs";
 import { inspect, writeAtomic } from "../agents/manual.mjs";
 
+import { structuredPatch } from "diff";
+import { policy } from "./project.mjs";
+
 const memory = new WeakMap();
+// Keep text in memory only. Older resumed chats retain their path history.
+const panels = new WeakMap();
+function panel(session) {
+  if (!panels.has(session)) {
+    const entries = new Map();
+    for (const group of session.changes || [])
+      for (const file of group.files)
+        entries.set(file, { path: file, status: "·" });
+    panels.set(session, entries);
+  }
+  return panels.get(session);
+}
+
+function recordFile(session, { detail: file, before, after }) {
+  const files = panel(session);
+  const prior = files.get(file);
+  if (prior && "before" in prior) before = prior.before;
+  if (before === after) {
+    files.delete(file);
+    return;
+  }
+  const patch = structuredPatch(file, file, before ?? "", after ?? "", "", "", {
+    context: 2,
+    timeout: 60,
+  });
+  const lines = (patch?.hunks || []).flatMap((h) => [
+    "@@ -" +
+      h.oldStart +
+      "," +
+      h.oldLines +
+      " +" +
+      h.newStart +
+      "," +
+      h.newLines +
+      " @@",
+    ...h.lines,
+  ]);
+  files.set(file, {
+    before,
+    path: file,
+    status: before === null ? "A" : after === null ? "D" : "M",
+    added: lines.filter((l) => l.startsWith("+")).length,
+    removed: lines.filter((l) => l.startsWith("-")).length,
+    diff: lines.join("\n"),
+  });
+}
+
+export function sessionFiles(session) {
+  const { blocked } = policy();
+  return Array.from(panel(session).values()).filter(
+    (entry) => !blocked(entry.path),
+  );
+}
 export function beginChanges(session, task) {
   const edits = [];
   const finish = watchChanges((change) => edits.push(change), {
@@ -12,6 +68,7 @@ export function beginChanges(session, task) {
   return () => {
     finish();
     if (!edits.length) return false;
+    for (const edit of edits) recordFile(session, edit);
     const turns = memory.get(session) || [];
     const at = Date.now();
     turns.unshift({ at, task, edits });
@@ -71,6 +128,7 @@ export async function undo(session, ask) {
   } else {
     writeAtomic(file, before, mode);
   }
+  recordFile(session, { detail: file, before: after, after: before });
   turn.edits.splice(turn.edits.indexOf(edit), 1);
   return "Undid changes to " + file;
 }

@@ -44,7 +44,7 @@ File | Lines | Exports or main functions
 [project.mjs](src/core/project.mjs) | 83 | policyFile, exclude, policy, tree
 [prompts.mjs](src/core/prompts.mjs) | 67 | promptFor, preserveDetails
 [store.mjs](src/core/store.mjs) | 21 | openProject
-[tools.mjs](src/core/tools.mjs) | 155 | themes, commands, settingsCommands, roles, rules, readDoc, skills, mcpArgs, mcp, stages
+[tools.mjs](src/core/tools.mjs) | 155 | commands, settingsCommands, roles, rules, readDoc, skills, mcpArgs, mcp, stages
 [update.mjs](src/core/update.mjs) | 42 | updateInstall
 [usage.mjs](src/core/usage.mjs) | 48 | usageSummary, usageLine
 [workflow.mjs](src/core/workflow.mjs) | 257 | isLimitError, nativeKey, runWorkflow

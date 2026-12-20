@@ -1,3 +1,4 @@
+import os from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { detect } from "../agents/providers.mjs";
@@ -5,7 +6,10 @@ import { envFor, gatewayConfigured } from "../agents/profiles.mjs";
 import { mcpArgs, redact } from "./tools.mjs";
 
 export function advice(error) {
-  const msg = redact(error?.message || error).slice(-800);
+  const output = redact(error?.message || error);
+  const flag = output.match(/^.*(?:flags? provided but not defined|unknown (?:option|flag)|unrecognized (?:option|argument))[^\n]*/im);
+  if (flag) return flag[0].trim().slice(0, 300) + "\nRun /doctor to check CLI compatibility.";
+  const msg = output.slice(-800);
   const hint = /ENOENT|not found/i.test(msg)
     ? "Run /doctor and check the CLI is on PATH."
     : /unauth|sign.in|login|401|403/i.test(msg)
@@ -39,6 +43,7 @@ export async function doctor(signal) {
       const check = async (args) => {
         signal?.throwIfAborted();
         const { stdout, stderr } = await promisify(execFile)(a, args, {
+          cwd: os.tmpdir(),
           signal,
           timeout: 10000,
           env: envFor(a),
