@@ -207,3 +207,178 @@ test("provider discovery and a real subprocess JSON-RPC handshake on each OS", a
     process.env.PATH = old;
   }
 });
+
+test("Plan rejects edits and permission escalation across provider adapters", async () => {
+  const { permissionReply } = await import("../src/agents/agy-turn.mjs");
+  const { codexReply } = await import("../src/agents/codex-turn.mjs");
+  const { claudeControl, cliFlags } =
+    await import("../src/agents/interaction.mjs");
+  const never = () => assert.fail("A forbidden write was offered for approval");
+  const command = "git branch accidental";
+  const deny = await permissionReply(
+    {
+      toolCall: {
+        kind: "execute",
+        title: command,
+        rawInput: { CommandLine: command },
+      },
+      options: [{ kind: "allow_once", optionId: "yes" }],
+    },
+    "plan",
+    never,
+  );
+  assert.equal(deny.outcome.outcome, "cancelled");
+  for (const name of ["Write", "Edit", "Bash", "ExitPlanMode"]) {
+    const req = {
+      subtype: "can_use_tool",
+      tool_name: name,
+      input: { command },
+    };
+    assert.equal((await claudeControl(req, never, "plan")).behavior, "deny");
+  }
+  assert.deepEqual(
+    await codexReply(
+      "item/fileChange/requestApproval",
+      {},
+      "plan",
+      never,
+      true,
+    ),
+    { decision: "decline" },
+  );
+  assert.deepEqual(
+    (
+      await codexReply(
+        "item/permissions/requestApproval",
+        { permissions: { fileSystem: { write: ["."] } } },
+        "plan",
+        never,
+        true,
+      )
+    ).permissions,
+    {},
+  );
+  assert.deepEqual(cliFlags("gemini", "plan"), ["--approval-mode", "plan"]);
+  for (const provider of ["claude", "free"])
+    assert.deepEqual(cliFlags(provider, "plan"), ["--permission-mode", "plan"]);
+});
+
+test("Plan and workflow reviews never apply proposed edits for any harness", async () => {
+  const { runWorkflow } = await import("../src/core/workflow.mjs");
+  const file = "mode-check.txt";
+  fs.writeFileSync(file, "original");
+  for (const a of ["codex", "claude", "free", "agy", "gemini"]) {
+    for (const access of ["plan", "manual", "edits", "full"]) {
+      const noop = () => {};
+      const session = { turns: [], notes: "" };
+      let called = false;
+      const run = {
+        q: "review",
+        files: [],
+        session,
+        steps: [
+          { a, role: "review", custom: { instruction: "Review", label: "QA" } },
+        ],
+        access,
+        signal: new AbortController().signal,
+        guard: { custom: "" },
+        work: noop,
+        stream: noop,
+        onTurn: noop,
+        ask: () => assert.fail("Read step attempted an edit"),
+        execute: async (agent, m, p, files, sig, emit, role, opts) => {
+          called = true;
+          assert.equal(opts.mode, "plan");
+          assert.equal(opts.manualCommands, access !== "plan");
+          return {
+            text: '```tria-edit\n{"path":"mode-check.txt","before":"original","after":"changed"}\n```',
+          };
+        },
+      };
+      await runWorkflow(run);
+      assert.ok(called);
+      assert.equal(fs.readFileSync(file, "utf8"), "original");
+      if (access === "plan") {
+        run.steps.push({
+          a,
+          role: "code",
+          custom: { instruction: "Edit", label: "Write" },
+        });
+        called = false;
+        await assert.rejects(runWorkflow(run), /Leave Plan/);
+        assert.equal(called, false);
+      }
+    }
+  }
+});
+
+test("Codex subprocess refuses a writable sandbox before sending the Plan prompt", async () => {
+  const { run } = await import("../src/agents/engines.mjs");
+  const dir = path.resolve("sandbox fixture");
+  const pkg = path.join(dir, "node_modules", "@openai", "codex");
+  fs.mkdirSync(pkg, { recursive: true });
+  const script = `#!/usr/bin/env node
+const rl=require("node:readline").createInterface({input:process.stdin});
+rl.on("line", line=>{
+  const {method,id,params}=JSON.parse(line);
+  if(method==="initialize")console.log(JSON.stringify({id,result:{}}));
+  if(method==="thread/start"){
+    if(params.sandbox!=="read-only" || params.approvalPolicy!=="never")process.exit(2);
+    console.log(JSON.stringify({id,result:{thread:{id:"refused"},sandbox:{type:"workspaceWrite"}}}));
+  }
+  if(method==="turn/start")process.exit(3);
+});`;
+  fs.writeFileSync(path.join(dir, "codex"), script, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, "codex.cmd"), "exit 1");
+  fs.writeFileSync(
+    path.join(pkg, "package.json"),
+    JSON.stringify({ bin: { codex: "fixture.cjs" } }),
+  );
+  fs.writeFileSync(path.join(pkg, "fixture.cjs"), script);
+  const old = process.env.PATH;
+  try {
+    process.env.PATH = dir + path.delimiter + old;
+    await assert.rejects(
+      run(
+        "codex",
+        "",
+        "do not send",
+        [],
+        AbortSignal.timeout(15000),
+        () => {},
+        "plan",
+        { mode: "plan", ask: () => assert.fail() },
+      ),
+      /did not confirm read-only/,
+    );
+  } finally {
+    process.env.PATH = old;
+  }
+});
+test("Manual validates native paths and blocks linked directories before approval", async () => {
+  const { inspect } = await import("../src/agents/manual.mjs");
+  fs.mkdirSync("nested");
+  fs.writeFileSync(path.join("nested", "ok.txt"), "ok");
+  assert.equal(inspect(path.join("nested", "ok.txt")), "ok");
+  assert.throws(() => inspect(path.join("..", "outside.txt")));
+  if (process.platform === "win32") {
+    for (const file of [
+      "C:side.txt",
+      "item.txt:stream",
+      "aux.txt",
+      "NUL",
+      "nested\\..\\escape.txt",
+      "trailing.",
+    ])
+      assert.throws(() => inspect(file), /Invalid/);
+  }
+  fs.symlinkSync(
+    path.resolve("nested"),
+    "linked-directory",
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  assert.throws(
+    () => inspect(path.join("linked-directory", "ok.txt")),
+    /Linked/,
+  );
+});

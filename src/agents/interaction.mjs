@@ -322,7 +322,6 @@ const simpleReadBins = new Set([
   "stat",
   "file",
   "pwd",
-  "tree",
   "du",
   "df",
   "which",
@@ -333,7 +332,6 @@ const simpleReadBins = new Set([
   "realpath",
   "readlink",
   "sort",
-  "uniq",
   "cut",
   "tr",
   "nl",
@@ -420,8 +418,13 @@ export function readCommand(command) {
     return false;
   const head = /^([\w./-]+)(?: +(.*))?$/.exec(command.trim());
   if (!head) return false;
+  if (head[1].includes("/") && !/^\/(?:usr\/)?bin\/[\w-]+$/.test(head[1])) return false;
   const base = head[1].split("/").pop();
   const rest = head[2] ? " " + head[2] : "";
+  if (base === "tree") {
+    const args = splitLiteralArgs(rest);
+    return Boolean(args && !args.some(a => /^-[^-]*o/.test(a) || a.startsWith("--output")) && !hasBlockedArg(args));
+  }
   if (base === "sort") {
     const args = splitLiteralArgs(rest);
     if (!args) return false;
@@ -502,41 +505,12 @@ export function readCommand(command) {
       )
         return false;
     }
-    if (args[0] === "branch") {
-      const writeLong = [
-        "--delete",
-        "--move",
-        "--copy",
-        "--force",
-        "--set-upstream-to",
-        "--unset-upstream",
-        "--edit-description",
-        "--create-reflog",
-      ];
-      for (const a of args.slice(1)) {
-        if (
-          /^-[^-]*[DdmMcCfu]/.test(a) ||
-          writeLong.some((f) => a === f || a.startsWith(f + "="))
-        )
-          return false;
-      }
-    } else if (args[0] === "tag") {
-      const writeLong = [
-        "--delete",
-        "--annotate",
-        "--sign",
-        "--local-user",
-        "--force",
-        "--message",
-        "--file",
-      ];
-      for (const a of args.slice(1)) {
-        if (
-          /^-[^-]*[dasufm]/.test(a) ||
-          writeLong.some((f) => a === f || a.startsWith(f + "="))
-        )
-          return false;
-      }
+    // A positional argument can create a ref even without any write flags.
+    if (args[0] === "branch" || args[0] === "tag") {
+      const listing = args[0] === "branch"
+        ? /^(?:--(?:list|show-current|all|remotes|verbose|no-color)|-[arv]+)$/
+        : /^(?:--list|-l|--no-color)$/;
+      return args.slice(1).every(arg => listing.test(arg));
     }
     if (args[0] !== "branch" && args[0] !== "tag") {
       const dd = args.indexOf("--");

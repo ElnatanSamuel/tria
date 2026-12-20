@@ -510,10 +510,13 @@ test("parallel runs agents in isolated git worktrees and cleans up", async () =>
       execute: async (a, m, p, f, sig, st, role, opts) => {
         assert.equal(opts.mode, "plan");
         assert.equal(role, "review");
+        fs.writeFileSync(path.join(opts.cwd,"app.txt"),"unexpected");
         return { text: "read" };
       },
     });
     assert.equal(plan.ok.length, 1);
+    assert.equal(plan.ok[0].diff, "");
+    assert.equal(fs.readFileSync(path.join(cwd,"app.txt"),"utf8"),"claude\n");
     assert.throws(() => plan.apply(res.ok[0].diff), /Plan mode/);
     assert.equal(git("worktree", "list").split("\n").length, 1);
   } finally {
@@ -542,6 +545,11 @@ test("readCommand allows safe inspection commands and rejects chains or unsafe f
     "find . -delete",
     "find . -exec sh {} ;",
     "git commit -m x",
+    "git branch new-branch",
+    "git tag new-tag",
+    "tree -o report.txt",
+    "uniq input.txt result.txt",
+    "./scripts/ls",
     "git branch -D main",
     "git tag -d v1",
     "git tag -a v1 -m msg",

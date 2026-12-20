@@ -40,7 +40,7 @@ On Windows you can launch immediately from PowerShell with `& "$env:LOCALAPPDATA
 
 The installer builds a staged copy and tests it before switching the launcher. It installs [Noto Serif Ethiopic](src/fonts/OFL.txt) for your account and adds fallback fonts to existing VS Code user settings unless `TRIA_FONTS=0` is set. The original `sh install.sh` command still works on macOS and Linux.
 
-**Verification status** — macOS has local test coverage. Linux and Windows have CI jobs pending native verification for this preview. Windows runs the portable test suite because older fixtures use Unix shells. Provider availability, tool restrictions and microphone access vary by OS. The extra macOS project write guard does not run on Linux or Windows.
+**Verification status** — GitHub Actions runs the shared tests and installer checks on native macOS, Ubuntu and Windows runners. Windows skips Unix executable fixtures. [Run the checks from a Mac](docs/testing.md). Provider availability, tool restrictions and microphone access vary by OS. The extra macOS project write guard does not run on Linux or Windows.
 
 <details>
 <summary>Use the shorter <code>tria</code> command</summary>

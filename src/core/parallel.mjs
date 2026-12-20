@@ -144,7 +144,7 @@ export async function runParallel({
                   : undefined,
               },
             );
-            if (profile && mode === "plan") {
+            if (mode === "plan") {
               status[a] = "Done";
               onStatus?.({ ...status });
               return { a, res, diff: "", files: [] };
