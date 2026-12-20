@@ -121,6 +121,8 @@ export async function runParallel({
       apply: (patch) => {
         if (access === "plan") throw Error("Plan mode cannot apply a patch.");
         if (!patch?.trim()) return;
+        if (/^(?:new file mode|old mode|new mode) 120000$/m.test(patch))
+          throw Error("Refusing to apply a patch that adds or changes symlinks.");
         const check = spawnSync(
           "git",
           ["apply", "--check", "--whitespace=nowarn"],

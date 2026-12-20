@@ -12,14 +12,14 @@ export function launch(bin, args, mode, platform = process.platform, cwd) {
   // Keep the agent and its local server inside the same write restriction.
   const root = fs.realpathSync(cwd || ".");
   const home = os.homedir();
-  const deny = [
-    root,
+  const secrets = [
     path.join(home, ".ssh"),
     path.join(home, ".aws"),
     path.join(home, ".gnupg"),
     path.join(home, ".tria-cli"),
   ].map((p) => `(subpath ${JSON.stringify(p)})`);
-  const profile = `(version 1)(allow default)(deny file-write* ${deny.join(" ")})`;
+  const deny = [`(subpath ${JSON.stringify(root)})`, ...secrets];
+  const profile = `(version 1)(allow default)(deny file-write* ${deny.join(" ")})(deny file-read* ${secrets.join(" ")})`;
   return [
     "/usr/bin/sandbox-exec",
     [

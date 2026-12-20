@@ -305,6 +305,7 @@ test("Antigravity macOS plan keeps the server under the project write guard", as
   const [bin, argv] = agyLaunch(args, "plan", "darwin");
   assert.equal(bin, "/usr/bin/sandbox-exec");
   assert.match(argv[1], /deny file-write/);
+  assert.match(argv[1], /deny file-read/);
   assert.deepEqual(argv.slice(2), ["agy", "--no-server", "--mode", "plan"]);
   assert.deepEqual(agyLaunch([], "manual", "darwin"), ["agy", []]);
 });
@@ -2173,6 +2174,24 @@ test("sessionPrefix approval does not bypass unsafe flag checks", () => {
   assert.equal(
     scopedApproval("cmd:ctags -x -o tags src/index.js", { guard, taskRules })
       .allowed,
+    false,
+  );
+
+  const safeFind = scopedApproval("cmd:find src -maxdepth 2", {
+    guard,
+    taskRules,
+  });
+  assert.equal(safeFind.accept(3), true);
+  assert.equal(
+    scopedApproval("cmd:find src -name '*.mjs'", { guard, taskRules }).allowed,
+    true,
+  );
+  assert.equal(
+    scopedApproval("cmd:find . -exec sh {} ;", { guard, taskRules }).allowed,
+    false,
+  );
+  assert.equal(
+    scopedApproval("cmd:find . -delete", { guard, taskRules }).allowed,
     false,
   );
 });

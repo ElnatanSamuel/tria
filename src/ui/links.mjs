@@ -27,7 +27,9 @@ export function existingFile(value) {
       ])) {
         if (name && fs.statSync(name, { throwIfNoEntry: false })?.isFile()) {
           const resolved = path.resolve(name);
-          if (!policy().blocked(resolved)) return resolved;
+          const real = fs.realpathSync(resolved);
+          const { blocked } = policy();
+          if (!blocked(resolved) && !blocked(real)) return resolved;
         }
       }
     }
@@ -134,7 +136,7 @@ export async function openEditor(file) {
       ? "Visual Studio Code"
       : null;
   const target = app || auto;
-  const launcherExt = /\.(?:command|terminal|app|sh|tool|workflow|scpt|applescript|webloc)$/i;
+  const launcherExt = /\.(?:command|terminal|app|action|sh|bash|zsh|fish|tool|workflow|scpt|applescript|webloc|inetloc|fileloc|pkg|dmg|mpkg|desktop|AppImage|run)$/i;
   if (!target && launcherExt.test(absolute))
     throw Error("Refusing to launch executable file without an editor: " + absolute);
   if (process.platform === "darwin")

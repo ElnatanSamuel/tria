@@ -4,6 +4,7 @@ export const primary = [
   "models",
   "workflow",
   "parallel",
+  "agents",
   "attach",
   "tasks",
   "usage",

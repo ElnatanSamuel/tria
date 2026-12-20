@@ -7,7 +7,9 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { envFor } from "../agents/profiles.mjs";
 export const commands = {
-  agent: "Switch coding agent",
+  agent: "Switch coding harness",
+  agents: "Run or create specialist agents",
+  harness: "Choose a coding CLI",
   models: "Select model or enter an ID",
   effort: "Set reasoning effort for the selected model",
   workflow: "Build, manage or run workflows",

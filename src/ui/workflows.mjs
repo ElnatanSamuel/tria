@@ -19,7 +19,7 @@ export function validName(name, known) {
       "skill",
       "model",
       "md",
-      "snapshot",
+      "snapshot", "workflows", "approve", "reject", "plan", "skills", "settings",
       "constructor",
     ].includes(name)
   );
@@ -80,6 +80,7 @@ export async function workflowMenu({
   set,
   settings,
   parallel,
+  specialists = {},
   work,
   start = false,
 }) {
@@ -91,53 +92,15 @@ export async function workflowMenu({
     (a) => a !== "free" || gatewayConfigured(),
   );
   if (!available.length) throw Error("Use /auth to install a provider first.");
-  const cache = new Map();
-  const route = async (label = "Step") => {
-    const a =
-      available[
-        await choose(
-          label + " · Choose agent",
-          available.map((a) => (a === "free" ? "Custom Gateway" : a)),
-        )
-      ];
-    work("Loading models for " + a);
-    let ids = [];
-    try {
-      ids = cache.get(a) ?? (await models(a));
-      cache.set(a, ids);
-    } catch {
-    } finally {
-      work("");
-    }
-    const options = [
-      ...new Set(
-        [
-          "default",
-          db.choices[a],
-          ...(db.recent[a] || []),
-          ...Object.values(db.flows)
-            .flat()
-            .filter((s) => s.a === a)
-            .map((s) => s.model),
-          ...ids,
-        ].filter(Boolean),
-      ),
-    ];
-    const index = await choose(label + " · " + a + " · Choose model", [
-      ...options,
-      "Enter model ID…",
-    ]);
-    const model =
-      index === 0 ? "" : (options[index] ?? (await text("Model ID")));
-    const effort = await selectEffort(a, model, ask, savedEffort(db, a, model));
-    return { a, model, effort };
-  };
+  const route = routePicker(db,ask,work,available);
   const action = async () => {
     const list = [...known.keys()].sort();
     const choice = await choose("What should this step do?", [
       "Write instructions…",
       ...list.map((n) => "/" + n),
+      ...Object.keys(specialists).map(n=>"Agent · /"+n),
     ]);
+    if(choice>list.length) return {profile: Object.values(specialists)[choice-list.length-1]};
     if (choice === 0)
       return {
         instruction: await text(
@@ -159,7 +122,7 @@ export async function workflowMenu({
       const name = (await text("Slash command name · e.g. audit-fix"))
         .replace(/^\//, "")
         .toLowerCase();
-      if (validName(name, known) && (!names.includes(name) || name === old))
+      if (validName(name, known) && ((!names.includes(name) && !Object.hasOwn(specialists,name)) || name === old))
         return name;
       await choose("Name taken or invalid. Use letters, numbers and hyphens.", [
         "Try again",
@@ -287,7 +250,8 @@ export async function workflowMenu({
     ]);
     if (index === steps.length) {
       const step = await action();
-      steps.push({
+      if(step.profile) steps.push({...step.profile});
+      else steps.push({
         ...step,
         write: await access(),
         ...(await route("Step " + (steps.length + 1))),
@@ -324,7 +288,8 @@ export async function workflowMenu({
         );
       if (edit === 2) {
         delete step.skill;
-        Object.assign(step, await action());
+        const selected = await action();
+        Object.assign(step, selected.profile || selected);
       }
       if (edit === 3) step.write = await access();
       if (edit === 4 && index > 0)
@@ -334,4 +299,51 @@ export async function workflowMenu({
       if (edit === 6) steps.splice(index, 1);
     }
   }
+}
+
+export function routePicker(db,ask,work,available){
+  const choose=(title,items)=>ask({title,items});
+  const text=title=>ask({title,free:true});
+  const cache = new Map();
+  const route = async (label = "Step") => {
+    const a =
+      available[
+        await choose(
+          label + " · Choose harness",
+          available.map((a) => (a === "free" ? "Custom Gateway" : a)),
+        )
+      ];
+    work("Loading models for " + a);
+    let ids = [];
+    try {
+      ids = cache.get(a) ?? (await models(a));
+      cache.set(a, ids);
+    } catch {
+    } finally {
+      work("");
+    }
+    const options = [
+      ...new Set(
+        [
+          "default",
+          db.choices[a],
+          ...(db.recent[a] || []),
+          ...Object.values(db.flows)
+            .flat()
+            .filter((s) => s.a === a)
+            .map((s) => s.model),
+          ...ids,
+        ].filter(Boolean),
+      ),
+    ];
+    const index = await choose(label + " · " + a + " · Choose model", [
+      ...options,
+      "Enter model ID…",
+    ]);
+    const model =
+      index === 0 ? "" : (options[index] ?? (await text("Model ID")));
+    const effort = await selectEffort(a, model, ask, savedEffort(db, a, model));
+    return { a, model, effort };
+  };
+  return route;
 }

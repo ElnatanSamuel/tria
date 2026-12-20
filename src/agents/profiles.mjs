@@ -59,7 +59,8 @@ export function claudeRoute() {
   return [...hosts].join(", ");
 }
 export function gatewayConfigured() {
-  return Boolean(claudeRoute());
+  const route = claudeRoute();
+  return Boolean(route && route !== "unverified Claude settings");
 }
 export function envFor(a) {
   const env = { ...process.env };
@@ -85,12 +86,13 @@ export function envFor(a) {
   if (a !== "claude" && a !== "free") {
     for (const k of Object.keys(env)) if (/^ANTHROPIC_/.test(k)) delete env[k];
   } else {
-    const custom = gatewayConfigured();
+    const route = claudeRoute();
+    const custom = Boolean(route && route !== "unverified Claude settings");
     if (a === "free" && !custom)
       throw Error(
         "No gateway detected. Use /claude for your standard Claude Code setup.",
       );
-    if (custom) delete env.CLAUDE_CODE_OAUTH_TOKEN;
+    if (route) delete env.CLAUDE_CODE_OAUTH_TOKEN;
   }
   return env;
 }

@@ -322,7 +322,7 @@ test("out-of-project credential paths are blocked by ignore policy", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-test("unicode-escaped ANTHROPIC_BASE_URL still triggers gateway detection and base-URL isolation", () => {
+test("unicode-escaped ANTHROPIC_BASE_URL still triggers gateway detection and base-URL isolation", async () => {
   fs.mkdirSync(".claude", { recursive: true });
   process.env.CLAUDE_CODE_OAUTH_TOKEN = "tok";
   process.env.OPENAI_BASE_URL = "https://openai.invalid";
@@ -336,6 +336,11 @@ test("unicode-escaped ANTHROPIC_BASE_URL still triggers gateway detection and ba
     assert.equal(envFor("claude").CLAUDE_CODE_OAUTH_TOKEN, undefined);
     assert.equal(envFor("claude").OPENAI_BASE_URL, undefined);
     assert.equal(envFor("codex").GEMINI_BASE_URL, undefined);
+    const { gatewayConfigured } = await import("../src/agents/profiles.mjs");
+    fs.writeFileSync(".claude/settings.json", "{invalid");
+    assert.equal(claudeRoute(), "unverified Claude settings");
+    assert.equal(gatewayConfigured(), false);
+    assert.equal(envFor("claude").CLAUDE_CODE_OAUTH_TOKEN, undefined);
   } finally {
     delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
     delete process.env.OPENAI_BASE_URL;
@@ -548,10 +553,20 @@ test("formatLimits decodes tabs and renders usage bars", async () => {
 test("audit security guards strip secrets, block ignored reads/links, and harden sandbox", async () => {
   const { readCommand } = await import("../src/agents/interaction.mjs");
   assert.equal(readCommand("cat .env"), false);
+  assert.equal(readCommand("cat .e*"), false);
+  assert.equal(readCommand("head .en?"), false);
   assert.equal(readCommand("cat ~/.ssh/id_rsa"), false);
   assert.equal(readCommand("rg secret .env"), false);
   assert.equal(readCommand("git show HEAD -- .env"), false);
+  assert.equal(readCommand("git show HEAD:.env"), false);
+  assert.equal(readCommand("git show :0:.env"), false);
+  assert.equal(readCommand("git grep -f.env foo"), false);
+  assert.equal(readCommand("sort --files0-from=.env"), false);
+  assert.equal(readCommand("sort --files0-from .env"), false);
   assert.equal(readCommand("find .env -type f"), false);
+  assert.equal(readCommand("find src -name '*.mjs'"), true);
+  assert.equal(readCommand("node --check .env"), false);
+  assert.equal(readCommand("ctags -x .env"), false);
 
   const prev = {
     GITHUB_TOKEN: process.env.GITHUB_TOKEN,
@@ -586,10 +601,14 @@ test("audit security guards strip secrets, block ignored reads/links, and harden
 
   const { existingFile } = await import("../src/ui/links.mjs");
   const secretFile = path.join(process.cwd(), ".env");
+  const secretLink = path.join(process.cwd(), "env-link.txt");
   fs.writeFileSync(secretFile, "SECRET=1\n");
+  fs.symlinkSync(secretFile, secretLink);
   try {
     assert.equal(existingFile(secretFile), undefined);
+    assert.equal(existingFile(secretLink), undefined);
   } finally {
+    fs.rmSync(secretLink, { force: true });
     fs.rmSync(secretFile, { force: true });
   }
 });

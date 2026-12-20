@@ -463,7 +463,10 @@ export function run(
         text += o.item.text + "\n";
       if (t === "turn.completed") usage = o.usage;
       if (t === "turn.failed" || t === "error")
-        failure = o.error?.message || o.message || "Agent error";
+        failure =
+          (typeof o.error === "string" ? o.error : o.error?.message) ||
+          o.message ||
+          "Agent error";
       if (t === "message" && o.role === "assistant") text += o.content || "";
       if (t === "thought" || t === "thinking") {
         options?.onThinking?.(o.summary || "");

@@ -62,6 +62,11 @@ export function workflowStore(home, current) {
     }
     write(file, flows);
   }
+  return definitionStore(file);
+}
+
+export function definitionStore(file, defaults = {}) {
+  if (!fs.existsSync(file)) write(file, defaults);
   let base = read(file);
   const flows = structuredClone(base);
   function refresh(next = read(file)) {
@@ -79,7 +84,7 @@ export function workflowStore(home, current) {
         throw Error(
           "/" +
             name +
-            " changed in another window. Reopen /workflows before editing.",
+            " changed in another window. Reopen the menu before editing.",
         );
       }
       if (Object.hasOwn(flows, name)) latest[name] = flows[name];

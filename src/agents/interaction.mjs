@@ -374,7 +374,7 @@ const findUnsafe = new Set([
 
 function splitLiteralArgs(rest) {
   const literal =
-    / +(?:'([^']*)'|"((?:[^"\\$`]|\\[^$`])*)"|([\w./:@,+*^?~=-]+))(?= |$)/y;
+    / +(?:'([^']*)'|"((?:[^"\\$`]|\\[^$`])*)"|([\w./:@,+^~=-]+))(?= |$)/y;
   const args = [];
   let at = 0;
   while (at < rest.length) {
@@ -387,7 +387,7 @@ function splitLiteralArgs(rest) {
   return args;
 }
 
-function hasBlockedArg(args, { skipFirst = false } = {}) {
+function hasBlockedArg(args, { skipFirst = false, gitRef = false } = {}) {
   const { blocked } = policy();
   let opts = true;
   let seen = 0;
@@ -402,6 +402,10 @@ function hasBlockedArg(args, { skipFirst = false } = {}) {
       ? `${os.homedir()}/${a.slice(2)}`
       : a;
     if (blocked(target)) return true;
+    if (gitRef && target.includes(":")) {
+      const refPath = target.slice(target.lastIndexOf(":") + 1);
+      if (refPath && blocked(refPath)) return true;
+    }
   }
   return false;
 }
@@ -433,7 +437,9 @@ export function readCommand(command) {
           a === "--output" ||
           a.startsWith("--output=") ||
           a === "--compress-program" ||
-          a.startsWith("--compress-program="))
+          a.startsWith("--compress-program=") ||
+          a === "--files0-from" ||
+          a.startsWith("--files0-from="))
       )
         return false;
     }
@@ -453,7 +459,7 @@ export function readCommand(command) {
     return Boolean(
       args &&
       (args.every((a) => ["-v", "--version"].includes(a)) ||
-        (args.length === 2 && args[0] === "--check")),
+        (args.length === 2 && args[0] === "--check" && !hasBlockedArg(args))),
     );
   }
   if (base === "npm") {
@@ -477,7 +483,8 @@ export function readCommand(command) {
           a.startsWith("-f") ||
           a === "--options" ||
           a.startsWith("--options="),
-      ),
+      ) &&
+      !hasBlockedArg(args),
     );
   }
   if (base === "git") {
@@ -490,7 +497,8 @@ export function readCommand(command) {
         a === "--ext-diff" ||
         a === "--open-files-in-pager" ||
         a.startsWith("--open-files-in-pager=") ||
-        (args[0] === "grep" && (a === "-O" || a.startsWith("-O")))
+        (args[0] === "grep" &&
+          (a === "-O" || a.startsWith("-O") || /^-[^-]*f/.test(a)))
       )
         return false;
     }
@@ -533,7 +541,7 @@ export function readCommand(command) {
     if (args[0] !== "branch" && args[0] !== "tag") {
       const dd = args.indexOf("--");
       const pathArgs = dd >= 0 ? args.slice(dd + 1) : args.slice(1);
-      if (hasBlockedArg(pathArgs)) return false;
+      if (hasBlockedArg(pathArgs, { gitRef: true })) return false;
     }
     return true;
   }
