@@ -1,10 +1,10 @@
 import { readCommand, scopedApproval } from "./interaction.mjs";
-import { spawn } from "../core/process.mjs";
+import {guardedSpawn} from "./guard.mjs";
 import { createInterface } from "node:readline";
 import { envFor } from "./profiles.mjs";
 import { stopGroup } from "../core/controls.mjs";
 import { permissionKey } from "./permissions.mjs";
-import { launch, watchChanges } from "./activity.mjs";
+import { watchChanges } from "./activity.mjs";
 
 export async function permissionReply(
   params,
@@ -104,12 +104,7 @@ export async function agyTurn({
 }) {
   signal.throwIfAborted();
   const args = acpArgs(mode);
-  const [bin, argv] = launch("agy", args, mode, process.platform, cwd);
-  const child = spawn(bin, argv, {
-    cwd: cwd || process.cwd(),
-    detached: true,
-    env: envFor("agy"),
-  });
+  const {child,cwd:guardedCwd}=guardedSpawn("agy",args,mode,{cwd,env:envFor("agy")});
   const stop = () => stopGroup(child);
   const send = (data) =>
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
@@ -273,7 +268,7 @@ export async function agyTurn({
       if (expected === 1) {
         expected = 2;
         rpc(2, id ? "session/load" : "session/new", {
-          cwd: cwd || process.cwd(),
+          cwd: guardedCwd,
           mcpServers: [],
           ...(id ? { sessionId: id } : {}),
         });

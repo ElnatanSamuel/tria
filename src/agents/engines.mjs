@@ -1,6 +1,7 @@
 import { codexModels, agyModels } from "./effort.mjs";
 import { agyTurn } from "./agy-turn.mjs";
-import { launch, watchChanges } from "./activity.mjs";
+import {guardedSpawn} from "./guard.mjs";
+import { watchChanges } from "./activity.mjs";
 import { stopGroup } from "../core/controls.mjs";
 import { codexTurn } from "./codex-turn.mjs";
 import { cliFlags, claudeControl } from "./interaction.mjs";
@@ -10,7 +11,7 @@ import { envFor, root as claudeHome } from "./profiles.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawn, execTool } from "../core/process.mjs";
+import { execTool } from "../core/process.mjs";
 import { createInterface } from "node:readline";
 import { account } from "./account.mjs";
 export const agents = ["codex", "claude", "gemini", "agy", "free"];
@@ -340,22 +341,11 @@ export function run(
   }
 
   return new Promise((resolve, reject) => {
-    const [bin, argv] = launch(
-      a === "free" ? "claude" : a,
-      args,
-      options?.mode,
-      process.platform,
-      options?.cwd,
-    );
+    const {child:p}=guardedSpawn(a==="free"?"claude":a,args,options?.mode,{cwd:options?.cwd,env:envFor(a)});
     const finishChanges =
       options?.onStep && options.mode !== "plan"
         ? watchChanges((step) => recordStep(step), { cwd: options?.cwd })
         : undefined;
-    const p = spawn(bin, argv, {
-      cwd: options?.cwd || process.cwd(),
-      detached: true,
-      env: envFor(a),
-    });
     let text = "",
       activity = "",
       err = "",

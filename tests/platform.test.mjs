@@ -382,3 +382,8 @@ test("Manual validates native paths and blocks linked directories before approva
     /Linked/,
   );
 });
+
+test("OS guard blocks create, overwrite, rename, delete and nested process writes",async()=>{
+  const {probeGuard}=await import("../src/agents/guard.mjs");
+  assert.match(await probeGuard(),/child writes blocked/);
+});

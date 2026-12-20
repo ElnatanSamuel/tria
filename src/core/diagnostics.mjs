@@ -1,3 +1,4 @@
+import {probeGuard} from "../agents/guard.mjs";
 import { resolveTool } from "./process.mjs";
 import os from "node:os";
 import { execTool } from "../core/process.mjs";
@@ -64,6 +65,9 @@ export async function doctor(signal) {
             : "install wl-clipboard or xclip"),
       );
   }
+  try{rows.push("Read-only · "+await probeGuard(signal))}
+  catch(e){signal?.throwIfAborted();rows.push("Read-only guard FAILED · "+e.message)}
+  rows.push("Codex · native read-only sandbox checked on each restricted thread");
   await Promise.all(
     ["codex", "claude", "gemini", "agy"].map(async (a) => {
       if (!detect(a)) {
