@@ -63,7 +63,8 @@ function copyWindowsWorkspace(cwd, root, program, prefix) {
       recursive: true,
       filter: (f) => !fs.lstatSync(f).isSymbolicLink(),
     });
-    prefix = [path.join(dest, path.relative(pkg, entry))];
+    // Node must not resolve inaccessible host ancestors outside AppContainer.
+    prefix = ["--preserve-symlinks-main", "--preserve-symlinks", path.join(dest, path.relative(pkg, entry))];
   }
   return { workspace, exe, prefix };
 }
