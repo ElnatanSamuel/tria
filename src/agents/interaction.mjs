@@ -1,4 +1,6 @@
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { policy } from "../core/project.mjs";
 import { permissionKey } from "./permissions.mjs";
 
@@ -183,6 +185,7 @@ function sessionPrefix(command) {
     (tool === "find" ||
       tool === "sort" ||
       tool === "ctags" ||
+      simpleReadBins.has(tool) ||
       (tool === "git" && gitReadSubs.has(args[0]))) &&
     !readCommand(command)
   )
@@ -322,7 +325,6 @@ const simpleReadBins = new Set([
   "stat",
   "file",
   "pwd",
-  "tree",
   "du",
   "df",
   "which",
@@ -333,7 +335,6 @@ const simpleReadBins = new Set([
   "realpath",
   "readlink",
   "sort",
-  "uniq",
   "cut",
   "tr",
   "nl",
@@ -396,7 +397,17 @@ function hasBlockedArg(args, { skipFirst = false, gitRef = false } = {}) {
       opts = false;
       continue;
     }
-    if (opts && a.startsWith("-")) continue;
+    if (opts && a.startsWith("-")) {
+      const eq = a.indexOf("=");
+      if (eq !== -1) {
+        const val = a.slice(eq + 1);
+        const expanded = val.startsWith("~/")
+          ? `${os.homedir()}/${val.slice(2)}`
+          : val;
+        if (expanded && blocked(expanded)) return true;
+      }
+      continue;
+    }
     if (skipFirst && seen++ === 0) continue;
     const target = a.startsWith("~/")
       ? `${os.homedir()}/${a.slice(2)}`
@@ -420,8 +431,13 @@ export function readCommand(command) {
     return false;
   const head = /^([\w./-]+)(?: +(.*))?$/.exec(command.trim());
   if (!head) return false;
+  if (head[1].includes("/") && !/^\/(?:usr\/)?bin\/[\w-]+$/.test(head[1])) return false;
   const base = head[1].split("/").pop();
   const rest = head[2] ? " " + head[2] : "";
+  if (base === "tree") {
+    const args = splitLiteralArgs(rest);
+    return Boolean(args && !args.some(a => /^-[^-]*o/.test(a) || a.startsWith("--output")) && !hasBlockedArg(args));
+  }
   if (base === "sort") {
     const args = splitLiteralArgs(rest);
     if (!args) return false;
@@ -502,41 +518,12 @@ export function readCommand(command) {
       )
         return false;
     }
-    if (args[0] === "branch") {
-      const writeLong = [
-        "--delete",
-        "--move",
-        "--copy",
-        "--force",
-        "--set-upstream-to",
-        "--unset-upstream",
-        "--edit-description",
-        "--create-reflog",
-      ];
-      for (const a of args.slice(1)) {
-        if (
-          /^-[^-]*[DdmMcCfu]/.test(a) ||
-          writeLong.some((f) => a === f || a.startsWith(f + "="))
-        )
-          return false;
-      }
-    } else if (args[0] === "tag") {
-      const writeLong = [
-        "--delete",
-        "--annotate",
-        "--sign",
-        "--local-user",
-        "--force",
-        "--message",
-        "--file",
-      ];
-      for (const a of args.slice(1)) {
-        if (
-          /^-[^-]*[dasufm]/.test(a) ||
-          writeLong.some((f) => a === f || a.startsWith(f + "="))
-        )
-          return false;
-      }
+    // A positional argument can create a ref even without any write flags.
+    if (args[0] === "branch" || args[0] === "tag") {
+      const listing = args[0] === "branch"
+        ? /^(?:--(?:list|show-current|all|remotes|verbose|no-color)|-[arv]+)$/
+        : /^(?:--list|-l|--no-color)$/;
+      return args.slice(1).every(arg => listing.test(arg));
     }
     if (args[0] !== "branch" && args[0] !== "tag") {
       const dd = args.indexOf("--");
@@ -620,6 +607,65 @@ export function readCommand(command) {
     !hasBlockedArg(pathArgs, { skipFirst: !explicitPattern })
   );
 }
+const pathKeys = [
+  "file_path",
+  "TargetFile",
+  "AbsolutePath",
+  "Path",
+  "path",
+  "renameTo",
+  "file",
+  "dir",
+  "directory",
+  "SearchPath",
+  "DirectoryPath",
+  "cwd",
+];
+
+function isStagedMedia(target) {
+  try {
+    const dir = path.join(fs.realpathSync("."), ".tria", "tmp");
+    const real = fs.realpathSync(target);
+    const rel = path.relative(dir, real);
+    return (
+      !rel.startsWith("..") &&
+      !path.isAbsolute(rel) &&
+      /^tria-paste-[0-9a-f-]+\.[a-z0-9]+$/i.test(rel)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function hasBlockedPath(...sources) {
+  const { blocked } = policy();
+  const seen = [];
+  for (const src of sources) {
+    if (!src) continue;
+    if (Array.isArray(src)) {
+      for (const item of src)
+        seen.push(typeof item === "string" ? item : item?.path || "");
+    } else if (typeof src === "object") {
+      for (const key of pathKeys) if (src[key]) seen.push(src[key]);
+    }
+  }
+  return seen.some((p) => {
+    if (typeof p !== "string") return false;
+    const trimmed = p.trim();
+    if (!trimmed) return false;
+    const target = trimmed.startsWith("~/")
+      ? `${os.homedir()}/${trimmed.slice(2)}`
+      : trimmed;
+    if (isStagedMedia(target)) return false;
+    if (blocked(target)) return true;
+    try {
+      return fs.existsSync(target) && blocked(fs.realpathSync(target));
+    } catch {
+      return false;
+    }
+  });
+}
+
 export async function claudeControl(
   req,
   ask,
@@ -662,6 +708,16 @@ export async function claudeControl(
         "Blocked in plan mode (read-only): " +
         req.tool_name +
         ". Use Read, Glob or Grep for inspection.",
+    };
+  if (
+    mode === "plan" &&
+    ["Read", "Glob", "Grep", "LS"].includes(req.tool_name) &&
+    hasBlockedPath(input)
+  )
+    return {
+      behavior: "deny",
+      message:
+        "Blocked excluded path in plan mode: " + req.tool_name + ".",
     };
   if (await permission(ask, req.tool_name, input, scopeOpts))
     return { behavior: "allow", updatedInput: input };

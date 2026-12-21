@@ -1,7 +1,7 @@
-import fs from "node:fs";
+import { resolveTool } from "../core/process.mjs";
 import path from "node:path";
 import os from "node:os";
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "../core/process.mjs";
 export const providers = {
   codex: { label: "Codex", pkg: "@openai/codex" },
   claude: { label: "Claude Code", pkg: "@anthropic-ai/claude-code" },
@@ -17,21 +17,16 @@ export const providers = {
 const prefix = path.join(os.homedir(), ".local", "share", "tria-providers");
 export function detect(agent, dirs = process.env.PATH || "") {
   const name = agent === "free" ? "claude" : agent;
-  return dirs.split(path.delimiter).some((d) => {
-    if (!path.isAbsolute(d)) return false;
-    try {
-      const f = path.join(d, name);
-      fs.accessSync(f, fs.constants.X_OK);
-      return fs.statSync(f).isFile();
-    } catch {
-      return false;
-    }
-  });
+  return !!resolveTool(name, dirs);
 }
 export function includeLocalProviders() {
-  const local = path.join(prefix, "bin");
-  if (!process.env.PATH.split(path.delimiter).includes(local))
-    process.env.PATH += path.delimiter + local;
+  const local =
+    process.platform === "win32" ? prefix : path.join(prefix, "bin");
+  const dirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  if (!dirs.includes(local)) {
+    dirs.push(local);
+    process.env.PATH = dirs.join(path.delimiter);
+  }
 }
 export function installProvider(a, run = spawnSync) {
   const pkg = providers[a]?.pkg;

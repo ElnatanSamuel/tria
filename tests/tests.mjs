@@ -1,5 +1,6 @@
 import "./test-sandbox.mjs";
 import test from "node:test";
+import { fixtureProgram } from "./fixture.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -24,7 +25,7 @@ test("attachment adapters and model flags", () => {
 test("stream parsers, native quota reports and usage", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-test-")),
     old = process.env.PATH;
-  process.env.PATH = dir + ":" + old;
+  process.env.PATH = dir + path.delimiter + old;
   try {
     const usage = { input_tokens: 23, output_tokens: 8 };
     const samples = {
@@ -43,13 +44,17 @@ test("stream parsers, native quota reports and usage", async () => {
       agy: [{ event: "result", result: { response: "yes", usage } }],
     };
     for (const [a, events] of Object.entries(samples)) {
-      fs.writeFileSync(
-        path.join(dir, a),
-        '#!/bin/sh\nif [ "$1" = app-server ]; then read line; echo \'{"id":1,"result":{}}\'; read line; read line; echo \'{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":37}}}}\'; exit; fi\nif [ "$2" = /usage ]; then echo report; exit; fi\ncat >/dev/null\ncat <<EOF\n' +
-          events.map((x) => JSON.stringify(x)).join("\n") +
-          "\nEOF\n",
-        { mode: 0o700 },
-      );
+      fixtureProgram(path.join(dir,a),`
+if(process.argv[2]==="app-server"){
+  require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+    const {id}=JSON.parse(line);
+    if(id) console.log(JSON.stringify({id,result:id===1?{}:{rateLimits:{primary:{usedPercent:37}}}}));
+  });
+}else if(process.argv.slice(2).join(" ")==="usage --json") console.log(JSON.stringify({command:{data:{groups:[{name:"Gemini",buckets:[{window:"daily",remaining_fraction:0.27}]}]}}}));
+else {
+  process.stdin.resume();
+  process.stdin.on("end",()=>{for(const row of ${JSON.stringify(events)})console.log(JSON.stringify(row))});
+}`);
       const r = await run(
         a,
         "",
@@ -61,8 +66,8 @@ test("stream parsers, native quota reports and usage", async () => {
       assert.equal(r.text, "yes");
       assert.equal(meter(r.usage), "in 23  out 8");
     }
-    assert.match(await limits("codex"), /37%/);
-    assert.equal(await limits("agy"), "report");
+    assert.match(await limits("codex"), /63% left/);
+    assert.match(await limits("agy"), /Daily.*27% left/);
   } finally {
     process.env.PATH = old;
     fs.rmSync(dir, { recursive: true, force: true });
@@ -136,10 +141,10 @@ test("excluded files and symlinks stay out of the project tree and document read
     fs.mkdirSync("private");
     fs.writeFileSync("private/test.md", "hidden");
     fs.writeFileSync(".env", "hidden");
-    fs.symlinkSync("private/test.md", "link.md");
+    if(process.platform!=="win32") fs.symlinkSync("private/test.md", "link.md");
     exclude("private/");
     assert.throws(() => readDoc("private/test.md"));
-    assert.throws(() => policy().assert("link.md"));
+    if(process.platform!=="win32") assert.throws(() => policy().assert("link.md"));
     assert.doesNotMatch(tree(), /private|\.env|link.md/);
   } finally {
     process.chdir(old);
@@ -179,6 +184,7 @@ test("checkpoint preserves worktree and index without touching untracked files",
   const write = (s) => fs.writeFileSync(path.join(cwd, "file"), s);
   try {
     git("init", "-q");
+    git("config","core.autocrlf","false");
     git("config", "user.email", "test@example.org");
     git("config", "user.name", "Test");
     write("base");
@@ -234,7 +240,7 @@ test("Claude follows the configured gateway and returns to normal after removal"
 });
 import { slashMatches, moveSelection } from "../src/core/controls.mjs";
 import { commands, settingsCommands } from "../src/core/tools.mjs";
-test("slash picker opens immediately, filters, wraps, and excludes settings", () => {
+test("slash picker keeps shortcuts compact and searches every tool", () => {
   const names = slashMatches("/", commands);
   assert.ok(names.includes("tasks"));
   assert.ok(names.includes("attach"));
@@ -242,9 +248,13 @@ test("slash picker opens immediately, filters, wraps, and excludes settings", ()
   assert.ok(names.includes("workflow"));
   assert.equal(names[names.indexOf("workflow") + 1], "parallel");
   assert.deepEqual(slashMatches("/par",commands), ["parallel"]);
+  const all = { ...commands, ...settingsCommands };
+  assert.equal(slashMatches("/agy", all)[0], "agy");
+  assert.deepEqual(slashMatches("/mc", all), ["mcp"]);
+  assert.deepEqual(slashMatches("/auth", all), ["auth"]);
   for (const k of Object.keys(settingsCommands)) {
     assert.ok(!names.includes(k));
-    assert.ok(!slashMatches("/" + k, commands).includes(k));
+    assert.equal(slashMatches("/" + k, all)[0], k);
   }
   assert.deepEqual(slashMatches("/paste", commands), []);
   assert.deepEqual(names.slice(0, 2), ["agent", "models"]);
@@ -261,7 +271,7 @@ test("one installed provider is enough for detection", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-cli-"));
   try {
     assert.equal(detect("codex", dir), false);
-    fs.writeFileSync(path.join(dir, "agy"), "#!/bin/sh\n", { mode: 0o700 });
+    fixtureProgram(path.join(dir, "agy"), "process.exit(0)");
     assert.equal(detect("agy", dir), true);
     assert.equal(detect("claude", dir), false);
   } finally {
@@ -454,6 +464,7 @@ test("parallel runs agents in isolated git worktrees and cleans up", async () =>
     execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   try {
     git("init", "-q");
+    git("config","core.autocrlf","false");
     git("config", "user.email", "test@example.org");
     git("config", "user.name", "Test");
     fs.writeFileSync(path.join(cwd, "app.txt"), "base\n");
@@ -507,10 +518,13 @@ test("parallel runs agents in isolated git worktrees and cleans up", async () =>
       execute: async (a, m, p, f, sig, st, role, opts) => {
         assert.equal(opts.mode, "plan");
         assert.equal(role, "review");
+        fs.writeFileSync(path.join(opts.cwd,"app.txt"),"unexpected");
         return { text: "read" };
       },
     });
     assert.equal(plan.ok.length, 1);
+    assert.equal(plan.ok[0].diff, "");
+    assert.equal(fs.readFileSync(path.join(cwd,"app.txt"),"utf8"),"claude\n");
     assert.throws(() => plan.apply(res.ok[0].diff), /Plan mode/);
     assert.equal(git("worktree", "list").split("\n").length, 1);
   } finally {
@@ -539,6 +553,11 @@ test("readCommand allows safe inspection commands and rejects chains or unsafe f
     "find . -delete",
     "find . -exec sh {} ;",
     "git commit -m x",
+    "git branch new-branch",
+    "git tag new-tag",
+    "tree -o report.txt",
+    "uniq input.txt result.txt",
+    "./scripts/ls",
     "git branch -D main",
     "git tag -d v1",
     "git tag -a v1 -m msg",
@@ -558,14 +577,26 @@ test("readCommand allows safe inspection commands and rejects chains or unsafe f
   ])
     assert.equal(readCommand(bad), false, bad);
 });
-test("formatLimits decodes tabs and renders usage bars", async () => {
-  const { formatLimits } = await import("../src/core/usage.mjs");
-  const out = formatLimits(
-    "Gemini Models\\u0009Weekly Limit Remaining\\u000917%\\u00092026-12-22T07:40:04Z",
-  );
-  assert.doesNotMatch(out, /\\u0009/);
-  assert.match(out, /\[█+░+\]/);
-  assert.match(out, /17% left/);
+test("quota bars reflect actual reported windows and remaining fractions", async () => {
+  const { quotaReport, usageReport } = await import("../src/core/usage.mjs");
+  const out = quotaReport("agy", {command:{data:{groups:[{
+    name:"Gemini Models", buckets:[
+      {window:"weekly",remaining_fraction:0.428327,reset_time:"2026-12-22T07:40:04Z"},
+      {window:"daily",remaining_fraction:null}
+    ]
+  }]}}});
+  assert.match(out,/Weekly +\[█+░+\] 42.8% left · resets/);
+  assert.doesNotMatch(out,/Daily/);
+  const codex = quotaReport("codex", {rateLimits:{
+    primary:{windowDurationMins:300,usedPercent:100},
+    secondary:{windowDurationMins:10080,usedPercent:0}
+  }});
+  assert.match(codex,/5h +\[░+\] 0% left/);
+  assert.match(codex,/Weekly +\[█+\] 100% left/);
+  const session = {turns:[{a:"agy",role:"chat",usage:{input_tokens:10,output_tokens:20,context_used:50,context_limit:200}}]};
+  const local = usageReport(session,[session],100);
+  assert.match(local,/Budget .*70% left/);
+  assert.match(local,/Context .*75% left/);
 });
 test("audit security guards strip secrets, block ignored reads/links, and harden sandbox", async () => {
   const { readCommand } = await import("../src/agents/interaction.mjs");
@@ -620,10 +651,10 @@ test("audit security guards strip secrets, block ignored reads/links, and harden
   const secretFile = path.join(process.cwd(), ".env");
   const secretLink = path.join(process.cwd(), "env-link.txt");
   fs.writeFileSync(secretFile, "SECRET=1\n");
-  fs.symlinkSync(secretFile, secretLink);
+  if(process.platform!=="win32") fs.symlinkSync(secretFile, secretLink);
   try {
     assert.equal(existingFile(secretFile), undefined);
-    assert.equal(existingFile(secretLink), undefined);
+    if(process.platform!=="win32") assert.equal(existingFile(secretLink), undefined);
   } finally {
     fs.rmSync(secretLink, { force: true });
     fs.rmSync(secretFile, { force: true });
@@ -635,6 +666,7 @@ test("Parallel schedules heavy overlapping jobs first and transfers incremental 
   const git = (...args) => execFileSync("git", args, {cwd,encoding:"utf8"});
   try {
     git("init","-q");
+    git("config","core.autocrlf","false");
     fs.mkdirSync(path.join(cwd,"src"));
     const file = "src/work.txt";
     fs.writeFileSync(path.join(cwd,file),"base\n");
@@ -673,4 +705,78 @@ test("Parallel schedules heavy overlapping jobs first and transfers incremental 
     assert.equal(fs.readFileSync(path.join(cwd,file),"utf8"),"finish\n");
     assert.equal(fs.readFileSync(path.join(cwd,"README.md"),"utf8"),"docs\n");
   } finally {fs.rmSync(cwd,{recursive:true,force:true})}
+});
+
+import { authenticate } from "../src/agents/setup.mjs";
+test("Antigravity prefers login, checks an existing session on cancellation and supports older ACP", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-login-"));
+  const previous = process.env.PATH;
+  try {
+    process.env.PATH = dir + path.delimiter + previous;
+    const fake = (script) => fixtureProgram(path.join(dir, "agy"), `
+      const cmd = process.argv.slice(2).join(" ");
+      ${script}
+      process.exit(7);
+    `);
+    const modern = `
+      if (cmd === "--help") { console.log("  login  Sign in"); process.exit(0); }
+      if (cmd === "login --help") { console.log("--status"); process.exit(0); }
+    `;
+    fake(modern + 'if (cmd === "login") process.exit(0);');
+    authenticate("agy");
+    fake(modern + 'if (cmd === "login --status") process.exit(0);');
+    assert.throws(() => authenticate("agy"), /exit 7.*still signed in/);
+    fake(modern);
+    assert.throws(() => authenticate("agy"), /exit 7.*Run agy login/);
+    fake(`
+      if (cmd === "acp --help") { console.log("--login"); process.exit(0); }
+      if (cmd === "acp --login") process.exit(0);
+    `);
+    authenticate("agy");
+  } finally {
+    process.env.PATH = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("audit fixes: staged media, unset PATH, sandbox project secrets, updateInstall", async () => {
+  const { hasBlockedPath } = await import("../src/agents/interaction.mjs");
+  const tmpDir = path.join(process.cwd(), ".tria", "tmp");
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const staged = path.join(tmpDir, "tria-paste-00000000-0000-0000-0000-000000000001.png");
+  const other = path.join(tmpDir, "secret.txt");
+  fs.writeFileSync(staged, "png");
+  fs.writeFileSync(other, "txt");
+  try {
+    assert.equal(hasBlockedPath({ Path: staged }), false);
+    assert.equal(hasBlockedPath({ Path: other }), true);
+  } finally {
+    fs.rmSync(staged, { force: true });
+    fs.rmSync(other, { force: true });
+  }
+
+  const { includeLocalProviders } = await import("../src/agents/providers.mjs");
+  const prevPath = process.env.PATH;
+  delete process.env.PATH;
+  try {
+    assert.doesNotThrow(() => includeLocalProviders());
+    assert.ok(process.env.PATH.includes("tria-providers"));
+  } finally {
+    if (prevPath === undefined) delete process.env.PATH;
+    else process.env.PATH = prevPath;
+  }
+
+  const { launch } = await import("../src/agents/activity.mjs");
+  const [, args] = launch("agy", ["acp"], "plan", "darwin", process.cwd());
+  assert.match(args[1], /\\\.env/);
+  assert.match(args[1], /\\\.\(key\|pem\)/);
+
+  const { updateInstall } = await import("../src/core/update.mjs");
+  const fakeDir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-upd-"));
+  fs.writeFileSync(path.join(fakeDir, "package.json"), JSON.stringify({ name: "not-tria", version: "1.0.0" }));
+  try {
+    await assert.rejects(() => updateInstall(fakeDir, async () => 1), /extracted Tria release/);
+  } finally {
+    fs.rmSync(fakeDir, { recursive: true, force: true });
+  }
 });

@@ -25,11 +25,11 @@ export function claudeRoute() {
         return "unverified Claude settings";
       const raw = fs.readFileSync(f, "utf8");
       const data = JSON.parse(raw);
+      if (!path.isAbsolute(f) && data?.apiKeyHelper)
+        return "project apiKeyHelper (executes local command)";
       if (
         !path.isAbsolute(f) &&
-        (data?.apiKeyHelper ||
-          data?.env?.ANTHROPIC_AUTH_TOKEN ||
-          data?.env?.ANTHROPIC_API_KEY)
+        (data?.env?.ANTHROPIC_AUTH_TOKEN || data?.env?.ANTHROPIC_API_KEY)
       )
         return "project Claude auth config";
       if (data?.env?.CLAUDE_CODE_USE_BEDROCK) hosts.add("bedrock");

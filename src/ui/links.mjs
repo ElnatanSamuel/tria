@@ -1,3 +1,4 @@
+import { resolveTool } from "../core/process.mjs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
@@ -136,17 +137,50 @@ export async function openEditor(file) {
       ? "Visual Studio Code"
       : null;
   const target = app || auto;
-  const launcherExt = /\.(?:command|terminal|app|action|sh|bash|zsh|fish|tool|workflow|scpt|applescript|webloc|inetloc|fileloc|pkg|dmg|mpkg|desktop|AppImage|run)$/i;
+  const launcherExt =
+    /\.(?:command|terminal|app|action|sh|bash|zsh|fish|tool|workflow|scpt|applescript|webloc|inetloc|fileloc|pkg|dmg|mpkg|desktop|AppImage|run)$/i;
   if (!target && launcherExt.test(absolute))
-    throw Error("Refusing to launch executable file without an editor: " + absolute);
+    throw Error(
+      "Refusing to launch executable file without an editor: " + absolute,
+    );
+  if (process.platform === "win32") {
+    let bin = app && editor !== "xcode" && resolveTool(editor)?.[0];
+    if (!bin && ["code", "cursor"].includes(editor)) {
+      const exe = editor === "code" ? "Code.exe" : "Cursor.exe";
+      const folder = editor === "code" ? "Microsoft VS Code" : "Cursor";
+      const dirs = [
+        path.join(process.env.LOCALAPPDATA, "Programs", folder),
+        path.join(process.env.ProgramFiles, folder),
+        ...(process.env.PATH || "")
+          .split(";")
+          .filter(
+            (d) =>
+              path.isAbsolute(d) && path.basename(d).toLowerCase() === "bin",
+          )
+          .map((d) => path.dirname(d)),
+      ];
+      bin = dirs.map((d) => path.join(d, exe)).find((f) => fs.existsSync(f));
+    }
+    const { spawn } = await import("node:child_process");
+    const child = spawn(
+      bin || path.join(process.env.SystemRoot, "System32", "notepad.exe"),
+      [absolute],
+      { detached: true, stdio: "ignore" },
+    );
+    await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("spawn", resolve);
+    });
+    child.unref();
+    return;
+  }
   if (process.platform === "darwin")
     await promisify(execFile)(
       "open",
       target ? ["-a", target, absolute] : [absolute],
     );
   else
-    await promisify(execFile)(
-      app && editor !== "xcode" ? editor : "xdg-open",
-      [absolute],
-    );
+    await promisify(execFile)(app && editor !== "xcode" ? editor : "xdg-open", [
+      absolute,
+    ]);
 }

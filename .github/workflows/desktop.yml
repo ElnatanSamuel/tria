@@ -1,0 +1,44 @@
+name: Desktop preview
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['desktop/**', 'src/core/**', 'src/agents/**', 'src/guard/**', '.github/workflows/desktop.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - run: rustup default stable
+      - run: npm ci
+      - run: npm run build
+      - run: npm ci
+        working-directory: desktop
+      - run: npm test
+        working-directory: desktop
+      - run: npm run package -- --debug --no-bundle
+        working-directory: desktop
+      - name: Test bundled worker
+        working-directory: desktop
+        shell: bash
+        run: |
+          export TRIA_WORKER="$PWD/src-tauri/resources/engine/worker/main.mjs"
+          export TRIA_NODE="$PWD/src-tauri/target/debug/tria-node"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            export TRIA_WORKER="$(cygpath -w "$TRIA_WORKER")"
+            export TRIA_NODE="$(cygpath -w "$TRIA_NODE.exe")"
+          fi
+          npm test

@@ -1,6 +1,6 @@
 import { preview, watchChanges } from "./activity.mjs";
 import { stopGroup } from "../core/controls.mjs";
-import { spawn } from "node:child_process";
+import { spawn } from "../core/process.mjs";
 import { createInterface } from "node:readline";
 import { envFor } from "./profiles.mjs";
 import { codexPolicy, permission, questions, mcpForm } from "./interaction.mjs";
@@ -274,6 +274,7 @@ export async function codexTurn({
             output_tokens: t.outputTokens,
             cached_input_tokens: t.cachedInputTokens,
             total_tokens: t.totalTokens,
+            context_limit:p.tokenUsage.modelContextWindow,
           };
           break;
         }

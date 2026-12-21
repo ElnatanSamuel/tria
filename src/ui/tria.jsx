@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { pasteBlock, display, expand } from "./pastes.mjs";
 import VoiceInput from "./VoiceInput.mjs";
 import { whisperConfig } from "./whisper.mjs";
 import { dictate, appendTranscript } from "./dictation.mjs";
@@ -7,6 +8,7 @@ import { mcp, mcpArgs } from "../core/tools.mjs";
 import { selectEffort } from "./effort.mjs";
 import { effortLabel, savedEffort } from "../agents/effort.mjs";
 import { effortKey } from "../agents/effort.mjs";
+import { desktopText, desktopFile } from "../core/desktop.mjs";
 import { copyText, copyToClipboard, mouseMode, enterChat, leaveChat } from "./clipboard.mjs";
 import { doctor, testMcp, advice } from "../core/diagnostics.mjs";
 import { updateInstall } from "../core/update.mjs";
@@ -50,7 +52,7 @@ import {
   stages,
   readDoc,
 } from "../core/tools.mjs";
-import { usageLine, formatLimits } from "../core/usage.mjs";
+import { usageReport, tokenLine, tokens, spent, checkBudget } from "../core/usage.mjs";
 import { inspect } from "../agents/manual.mjs";
 import { claudeRoute, gatewayConfigured } from "../agents/profiles.mjs";
 import React, { useState, useEffect, useMemo } from "react";
@@ -75,10 +77,11 @@ import {
   exec,
 } from "../agents/engines.mjs";
 process.umask(0o077);
-const { db, save, refreshFlows } = openProject();
+const { db, save, savePreferences, refreshFlows } = openProject();
 const library = openSpecialists();
 if (!process.env.TRIA_IDE && db.editor) process.env.TRIA_IDE = db.editor;
 let activated = null;
+let handoffError = "";
 let session = { turns: [], notes: "" };
 let controller,
   seq = 0,
@@ -126,7 +129,7 @@ function format(s) {
 const allCommands = { ...commands, ...settingsCommands };
 const help =
   "Drag to copy · Ctrl+Y copy answer · /copy for more · PgUp/PgDn scroll\nShift+Tab mode · Ctrl+T details · Ctrl+E editor · Esc stop\n" +
-  Object.entries(commands)
+  Object.entries(allCommands)
     .map(([k, v]) => ("/" + k).padEnd(14) + v)
     .join("\n") +
   "\n\nUse /workflow new to create a slash command. Run /workflow TASK to execute plan → code → review.\nRun /settings for mode, auth, improve, rules, mcp, skills & git tools.";
@@ -150,13 +153,31 @@ function historyOf(chat) {
       .slice(-100)
   );
 }
-function App() {
+import {toolNames,toolItems} from "../core/commands.mjs";
+import {desktopBridge,openTerminal} from "./desktop.mjs";
+function App({desktop}) {
   const app = useApp();
+  function startNative(request) {
+    if (!desktop) {
+      pending=request;
+      return app.exit();
+    }
+    Promise.resolve().then(()=>openTerminal(request)).then(
+      ()=>add("Native CLI","Continue in your terminal. Use /doctor here to check sign-in."),
+      error=>add("Terminal",safe(error.message))
+    );
+  }
 
   const [dialog, openDialog] = useState(null);
   const [voiceStatus, voiceState] = useState("");
   const [voiceFrame, frame] = useState(null);
   const recording = React.useRef(null);
+  const pasteUnits = React.useRef([]);
+  function restoreInput(input) {
+    const block = pasteBlock(input);
+    pasteUnits.current = block ? [block] : Array.from(input);
+    set(display(pasteUnits.current));
+  }
   useEffect(
     () => () => {
       recording.current?.cancel();
@@ -192,7 +213,12 @@ function App() {
       recording.current = active;
       const transcript = await active.result;
       if (transcript && recording.current === active) {
-        set((previous) => appendTranscript(previous, transcript));
+        set((previous) => {
+          const next = appendTranscript(previous, transcript);
+          if (display(pasteUnits.current) === previous)
+            pasteUnits.current = pasteUnits.current.concat(Array.from(next.slice(previous.length)));
+          return next;
+        });
         selectCommand(0);
       }
     } catch (e) {
@@ -252,10 +278,18 @@ function App() {
     }
   }
   onPermissionError = (e) => add("Permissions", e.message);
+  function rememberChoice(a, options) {
+    db.lastAgent = a;
+    try {
+      savePreferences(a, options);
+    } catch (e) {
+      add("Preferences not saved", e.message);
+    }
+  }
   function changeMode(mode) {
     if (mode !== "full") {
       db.permissionMode = mode;
-      safeSave();
+      rememberChoice(agent, { mode });
     }
     setAccess(mode);
   }
@@ -407,11 +441,11 @@ function App() {
     {
       id: 0,
       title: "Tria",
-      body: session.turns.length
+      body: handoffError || (session.turns.length
         ? "Resumed · " + session.turns[0].q.slice(0, 48)
         : installed.length
           ? "Type / for commands & skills    Shift+↑↓ history    Shift+Tab mode"
-          : "Use /tools → auth to set up your first agent.",
+          : "Use /auth to set up your first agent."),
     },
   ]);
   const loadedSkills = useMemo(() => {
@@ -466,6 +500,23 @@ function App() {
       if (queue.length === 1) openDialog(queue[0]);
     });
   }
+  // Show local counts immediately. A late quota response must never replace another dialog.
+  useEffect(() => {
+    if (!dialog?.quota) return;
+    const { key, quota } = dialog;
+    const request = new AbortController();
+    const showQuota = (text) => {
+      if (request.signal.aborted) return;
+      openDialog(current => current?.key === key
+        ? { ...current, details: safe(text) + "\n\n" + current.localReport }
+        : current);
+    };
+    if (installed.includes(quota)) {
+      limits(quota, request.signal, size.cols - 6).then(showQuota, () =>
+        showQuota("Quota unavailable · Check /doctor or /auth " + quota));
+    } else showQuota("Provider unavailable · Check /doctor");
+    return () => request.abort();
+  }, [dialog?.key]);
   const switchTo = (a) => {
     if (a === "free") {
       if (!gatewayConfigured())
@@ -474,9 +525,8 @@ function App() {
           "No gateway detected. Select /claude to use your normal Claude Code configuration.",
         );
     }
-    db.lastAgent = a;
     db.audioRouting = false;
-    safeSave();
+    rememberChoice(a, { routing: true });
     restoreMode(a);
     setAgent(a);
     setAuto(false);
@@ -500,7 +550,6 @@ function App() {
     }
     db.efforts ??= {};
     db.efforts[effortKey(agent, model)] = effort;
-    db.lastAgent = agent;
     db.choices[agent] = m === "default" ? "" : m;
     if (db.choices[agent])
       db.recent[agent] = [...new Set([m, ...(db.recent[agent] || [])])].slice(
@@ -508,12 +557,12 @@ function App() {
         10,
       );
     if (!explicit) db.audioRouting = false;
-    safeSave();
+    rememberChoice(agent, { model, routing: !explicit });
     if (!explicit) setAuto(false);
     add("Model", agent + " / " + (model || "default") + effortLabel(effort));
   };
   useEffect(() => {
-    if (busy) {
+    if (busy && !desktop) {
       const h = setInterval(() => time((v) => v + 1), 100);
       return () => clearInterval(h);
     }
@@ -563,7 +612,7 @@ function App() {
   const matchesFor = (line) =>
     line === "/"
       ? shortcuts
-      : slashMatches(line, commands, [...flowNames, ...skillNames, ...Object.keys(specialists)]);
+      : slashMatches(line, allCommands, [...flowNames, ...skillNames, ...Object.keys(specialists)]);
   function actions() {
     const names = shortcuts;
     pick(
@@ -581,7 +630,7 @@ function App() {
     queue(rest);
   }
   function pasteText() {
-    if (process.platform !== "darwin") return "";
+    if (process.platform !== "darwin") return desktopText();
     try {
       return execFileSync("/usr/bin/pbpaste", {
         encoding: "utf8",
@@ -610,19 +659,19 @@ function App() {
     const choices = [
       { id: "en", label: "Whisper · English", engine: "whisper" },
       { id: "am", label: "Whisper · አማርኛ (Amharic)", engine: "whisper" },
-      { id: "apple", label: "Apple · Mac system language", engine: "apple" },
+      ...(process.platform==="darwin"?[{ id: "apple", label: "Apple · Mac system language", engine: "apple" }]:[]),
     ];
     const selected =
-      db.voiceEngine === "apple"
+      process.platform==="darwin" && db.voiceEngine === "apple"
         ? "apple"
         : db.voiceLanguage ||
           process.env.TRIA_WHISPER_LANGUAGE ||
-          (whisperConfig() ? "en" : "apple");
+          (whisperConfig() || process.platform!=="darwin" ? "en" : "apple");
     const available = (choice) =>
       choice.engine === "apple" || !!whisperConfig(choice.id);
     const apply = (choice) => {
       if (!choice)
-        return add("Dictation", "Choose /voice am, /voice en or /voice apple.");
+        return add("Dictation", "Choose "+choices.map(c=>"/voice "+c.id).join(" or "));
       if (!available(choice))
         return add(
           "Whisper",
@@ -651,15 +700,9 @@ function App() {
   function attachments() {
     const choices = [
       ["Choose image or audio from files…", pickFile],
-      ...(process.platform === "darwin"
-        ? [
-            ["Transcribe microphone · Ctrl+R", toggleRecording],
-            ["Dictation language and engine…", () => voiceMenu()],
-          ]
-        : []),
-      ...(process.platform === "darwin"
-        ? [["Paste image from clipboard", () => pasteImage()]]
-        : []),
+      ["Transcribe microphone · Ctrl+R", toggleRecording],
+      ["Dictation language and engine…", () => voiceMenu()],
+      ["Paste image from clipboard", () => pasteImage()],
       ...files.map(({ f }, i) => [
         "Remove " + (i + 1) + " · " + path.basename(f),
         () => removeFile(i),
@@ -686,7 +729,10 @@ function App() {
   async function pickFile() {
     if (process.platform !== "darwin") {
       try {
-        const file = await ask({
+        let picked;
+        try {picked=desktopFile()} catch {}
+        if(picked==="")return;
+        const file = picked ?? await ask({
           title: "Image or audio file path",
           free: true,
         });
@@ -735,9 +781,18 @@ function App() {
   }
   const dialogInput = React.useRef(null);
   const keyboard = React.useRef(null);
-  useInput(React.useCallback((s, k) => keyboard.current?.(s, k), []));
+  const exitTimer = React.useRef(null);
+  const [exitPending, setExitPending] = useState(false);
+  useEffect(() => () => clearTimeout(exitTimer.current), []);
+  useInput(React.useCallback((s, k) => keyboard.current?.(s, k), []), {isActive:!desktop});
   React.useLayoutEffect(() => {
     keyboard.current = (s, k) => {
+      const interrupt = k.ctrl && s === "c";
+      if (!interrupt && exitTimer.current) {
+        clearTimeout(exitTimer.current);
+        exitTimer.current = null;
+        setExitPending(false);
+      }
       const pointer = /^\x1b?\[<(0|32);(\d+);(\d+)([Mm])$/.exec(s);
       if (pointer) {
         const col = Number(pointer[2])-1, row = Number(pointer[3])-1;
@@ -784,7 +839,16 @@ function App() {
         copy("answer");
         return;
       }
-      if (k.ctrl && s === "c") {
+      if (interrupt) {
+        if (!exitTimer.current) {
+          setExitPending(true);
+          exitTimer.current = setTimeout(() => {
+            exitTimer.current = null;
+            setExitPending(false);
+          }, 2000);
+          return;
+        }
+        clearTimeout(exitTimer.current);
         recording.current?.cancel();
         background.stopAll();
         controller?.abort();
@@ -829,7 +893,7 @@ function App() {
         return;
       }
       if (modal) {
-        if (dialog && dialog === dialogs.current[0])
+        if (dialog && dialog.key === dialogs.current[0]?.key)
           dialogInput.current?.(s, k);
         return;
       }
@@ -914,7 +978,7 @@ function App() {
   });
   function chooseAgent() {
     pick(
-      "Select agent",
+      "Select coding CLI",
       agents.map(
         (a) =>
           (a === "free" ? "Custom Gateway · experimental" : a) +
@@ -923,7 +987,7 @@ function App() {
       (_, i) => switchTo(agents[i]),
     );
   }
-  async function submit(raw, keep = false, queued = false) {
+  async function submit(raw, keep = false, queued = false, resumeIndex) {
     const access = queuedAccess(selectedAccess, queued);
     const input = raw.trim();
     const files = queued ? [] : attachedFiles;
@@ -959,25 +1023,10 @@ function App() {
               "RTK",
               rtk
                 ? await run("rtk", ["gain"])
-                : "Run tria --rtk in your shell.",
+                : process.platform==="darwin"?"Run tria --rtk in your shell.":"Optional RTK is not installed.",
             ];
-          if (cmd === "/usage") {
-            const lines = [usageLine(db.sessions, size.cols)];
-            if (installed.includes(agent)) {
-              try {
-                lines.push(
-                  "",
-                  agent + " limits",
-                  formatLimits(safe(await limits(agent, signal))),
-                );
-              } catch (e) {
-                lines.push(
-                  agent + " limits · " + safe(e.message.slice(0, 180)),
-                );
-              }
-            }
-            return ["Usage", lines.join("\n")];
-          }
+          if (cmd === "/usage")
+            return ["Usage", usageReport(session, db.sessions, db.tokenBudget, db.leanAgy, size.cols - 6)];
           const { blocked } = policy();
           const names = (
             await run("git", [
@@ -1011,8 +1060,11 @@ function App() {
         (title, text) =>
           cmd === "/usage"
             ? void ask({
-                title: "Usage",
-                details: safe(text),
+                title: arg === "local" ? "Usage · Local" : "Usage · " + agent + " · Account quota · local time",
+                usage: true,
+                localReport: safe(text),
+                quota: arg === "local" ? null : agent,
+                details: (arg === "local" ? "" : "Checking limits…\n\n") + safe(text),
                 items: ["Close"],
                 abortOnCancel: false,
               }).catch(() => {})
@@ -1025,6 +1077,23 @@ function App() {
     try {
       if (cmd === "/voice") return voiceMenu(arg);
       if (cmd === "/transcribe") return void toggleRecording();
+      if(cmd==="/budget"){
+        const value=arg || await ask({title:"Session warning budget · input + output",details:"Enter a token count or off. Warns at 80% and before subsequent requests. Cannot stop a running provider. Current setting · "+(db.tokenBudget||"off"),free:true});
+        if(value!=="off" && (!/^\d+$/.test(value)||Number(value)<1||!Number.isSafeInteger(Number(value))))throw Error("Use /budget 100000 or /budget off.");
+        db.tokenBudget=value==="off"?0:Number(value);
+        safeSave();
+        return add("Session budget",db.tokenBudget?db.tokenBudget.toLocaleString()+" tokens per session · warnings at 80% and 100%":"Off");
+      }
+      if(cmd==="/agy-context"){
+        const pick=await ask({title:"Antigravity · "+(db.leanAgy?"Minimal":"Native"),details:"Minimal asks agy ACP to disable default customizations. It cannot remove all provider instructions, tool context or project rules. Change starts a fresh agy thread. /clear also clears Tria chat history.",items:["Keep current","Minimal · disable defaults","Native · use agy defaults"]});
+        if(!pick)return;
+        if(Boolean(db.leanAgy)!==(pick===1)) {
+          db.leanAgy=pick===1;
+          for(const key of Object.keys(session.native||{}))if(key.startsWith('["agy",'))delete session.native[key];
+          safeSave();
+        }
+        return add("Antigravity",db.leanAgy?"Minimal · default customizations disabled for ACP":"Native defaults");
+      }
       if (cmd === "/tasks") return taskMenu();
       if (cmd === "/queue") return queueMenu();
       if (cmd === "/next" || cmd === "/stop") return stopTurn(cmd === "/next");
@@ -1070,6 +1139,7 @@ function App() {
         );
       }
       if (cmd === "/mouse") {
+        if(desktop)return add("Mouse","Drag to select text. Scroll with the wheel or trackpad.");
         if (arg && !["scroll", "select"].includes(arg))
           return add("Mouse", "Use /mouse scroll or /mouse select.");
         const enabled = arg !== "select";
@@ -1186,12 +1256,21 @@ function App() {
         return add("Deleted", "Started a new chat.");
       }
       if (cmd === "/tools" || cmd === "/settings") {
-        const names = ["parallel", ...Object.keys(settingsCommands)];
-        return pick(
-          "More tools",
-          names.map((k) => ("/" + k).padEnd(13) + allCommands[k]),
-          (_, i) => void submitRef.current("/" + names[i], true),
-        );
+        return pick("More tools",toolItems,(_,i)=>void submitRef.current("/"+toolNames[i],true));
+      }
+      if (cmd === "/fonts") {
+        const choice = await ask({
+          title: "Ethiopic font setup",
+          details: "Install Noto Serif Ethiopic for your user account. If VS Code is installed, add Nyala and Noto Serif Ethiopic to its terminal font fallbacks across all projects.",
+          items: ["Cancel", "Install font and configure VS Code"],
+          abortOnCancel: false,
+        }).catch(() => 0);
+        if (choice !== 1) return;
+        const { installFonts } = await import("../../src/fonts/install.mjs");
+        const updated = installFonts();
+        return add("Fonts", "Noto Serif Ethiopic is installed." +
+          (updated ? " VS Code terminal settings updated." : "") +
+          " Reopen your terminal to apply.");
       }
       if (cmd === "/mode") {
         const names = supported(agent);
@@ -1217,6 +1296,7 @@ function App() {
         );
       }
       if (cmd === "/native") {
+        if(agent==="agy"&&db.leanAgy)return add("Antigravity","Minimal ACP sessions cannot be resumed with native defaults. Use /agy-context for future requests.");
         if (!["gemini", "agy"].includes(agent))
           return add(
             "Native questions",
@@ -1244,7 +1324,7 @@ function App() {
           })) !== 1
         )
           return;
-        pending = {
+        return startNative({
           agent,
           id,
           model,
@@ -1252,8 +1332,7 @@ function App() {
             ...cliFlags(agent, access === "manual" ? "plan" : access, id),
             ...(currentEffort ? ["--effort", currentEffort] : []),
           ],
-        };
-        return app.exit();
+        });
       }
       if (cmd === "/sessions")
         return add(
@@ -1298,16 +1377,15 @@ function App() {
           policy().patterns.trim() || "Use /ignore private/ or /ignore *.log",
         );
       }
+      if (cmd === "/auth" || desktop && ["/agent","/workflow","/agents","/doctor"].includes(cmd)) refreshProviders();
       if (cmd === "/auth") {
-        refreshProviders();
         const names = Object.keys(providers);
         const start = (a) => {
           if (!Object.hasOwn(providers, a))
             return add("Sign in", "Choose codex, claude, agy or gemini.");
           const { label, pkg, guide } = providers[a];
           if (installed.includes(a)) {
-            pending = a;
-            return app.exit();
+            return startNative(a);
           }
           if (!pkg)
             return add(
@@ -1322,15 +1400,14 @@ function App() {
             ["Cancel", "Install and start official sign-in"],
             (_, i) => {
               if (i) {
-                pending = { install: a };
-                app.exit();
+                startNative({install:a});
               }
             },
           );
         };
         if (arg) return start(arg.toLowerCase());
         return pick(
-          "Choose one · Google users exit the native CLI after login",
+          "Sign in · Gemini users exit the native CLI after login",
           names.map(
             (a) =>
               providers[a].label +
@@ -1344,7 +1421,7 @@ function App() {
           (_, i) => start(names[i]),
         );
       }
-      if (cmd === "/exit") return app.exit();
+      if (cmd === "/exit") return desktop ? desktop.close() : app.exit();
       if (cmd === "/help") return add("Commands", help);
       if (cmd === "/agent" || cmd === "/harness") return chooseAgent();
       if (cmd === "/agents") {
@@ -1362,7 +1439,7 @@ function App() {
         return switchTo(cmd.slice(1));
       if (cmd === "/auto") {
         db.audioRouting = !auto;
-        safeSave();
+        rememberChoice(agent, { routing: true });
         setAuto(!auto);
         return add(
           "Audio routing " + (!auto ? "enabled" : "disabled") + " · /mode auto controls permissions",
@@ -1401,7 +1478,7 @@ function App() {
 
         if (team) for (const {a,write} of Object.values(team)) {
           if (a === "free" || !installed.includes(a) || !supported(a).includes(write ? parallelMode : "plan"))
-            throw Error(a + " unavailable for this Parallel run. Choose another harness or mode.");
+            throw Error(a + " unavailable for this Parallel run. Choose another CLI or mode.");
         }
         const start = await ask({
           title: "Parallel · " + parallelMode + " · " + picked.length + " agent" + (picked.length === 1 ? "" : "s"),
@@ -1411,6 +1488,7 @@ function App() {
           items: ["Cancel", "Start " + picked.length + (compare ? " comparisons" : " tasks")],
         });
         if (start !== 1) return;
+        if(!await checkBudget(session.turns,db.tokenBudget,ask))return;
         const route = picked.some(n => (team?.[n]?.a || n) === "claude") ? claudeRoute() : "";
         if (route && trusted.current !== route) {
           const choice = await ask({
@@ -1421,7 +1499,7 @@ function App() {
             items: ["Cancel", "Use gateway for this chat"],
           });
           if (choice !== 1) {
-            set(input);
+            restoreInput(input);
             return;
           }
           trusted.current = route;
@@ -1436,7 +1514,7 @@ function App() {
         add("You", request);
         work("Preparing isolated Git worktrees…");
         const result = await runParallel({
-          team,
+          team,leanAgy:db.leanAgy,
           permissionGuard,
           access: parallelMode,
           task,
@@ -1457,7 +1535,7 @@ function App() {
             "PARALLEL · " + item.a + (item.files.length ? ` (${item.files.length} files)` : ""),
             (item.diff ? "Temporary worktree · Choose Apply to bring these changes into your project.\n\n" : "") +
             item.res.text + (item.diff ? "\n\n```diff\n" + item.diff.slice(0, 4000) + "\n```" : ""),
-            true,
+            true,undefined,tokenLine(tokens(item.res.usage),true),
           );
         }
         for (const fail of result.failed) {
@@ -1467,7 +1545,7 @@ function App() {
         if (result.ok.length) {
           session.agent = agent;
           for (const item of result.ok)
-            session.turns.push({at: Date.now(), q: team[item.a].task || request, role:team[item.a].write && parallelMode!=="plan"?"code":"review", workflowStep:"Parallel · "+item.a, a:team?.[item.a]?.a || item.a, model:team?.[item.a]?.model ?? db.choices[item.a] ?? "", text:item.res.text || "", usage:item.res.usage});
+            session.turns.push({at: Date.now(), q: team[item.a].task || request, role:team[item.a].write && parallelMode!=="plan"?"code":"review", workflowStep:"Parallel · "+item.a, a:team?.[item.a]?.a || item.a, model:team?.[item.a]?.model ?? db.choices[item.a] ?? "", text:item.res.text || "", usage:item.res.usage,promptSize:item.res.promptSize,leanAgy:item.res.leanAgy});
           db.sessions = [session, ...db.sessions.filter(s => s !== session)];
           safeSave();
         }
@@ -1645,7 +1723,7 @@ function App() {
       }
       if (
         cmd === "/attach" ||
-        /^(['"]?)(\/|~\/|\.\.?\/).+\.(png|jpe?g|gif|webp|mp3|wav|m4a|aac|flac|ogg)['"]?$/i.test(
+        /^(['"]?)(\/|~\/|\.\.?\/|[a-zA-Z]:[\\/]).+\.(png|jpe?g|gif|webp|mp3|wav|m4a|aac|flac|ogg)['"]?$/i.test(
           input,
         )
       ) {
@@ -1687,52 +1765,56 @@ function App() {
             ),
         );
         if (!matches.length) return add("History", "No matching saved chats.");
+        const resume = (_, i) => {
+          switchChat(matches[i]);
+          // Keep the desktop sidebar stable while browsing. New turns move chats to the top.
+          if (!desktop)
+            db.sessions = [
+              session,
+              ...db.sessions.filter((s) => s !== session),
+            ];
+          safeSave();
+          write([]);
+          remember(historyOf(session));
+          trusted.current = "";
+          if (
+            session.agent &&
+            session.agent !== "free" &&
+            installed.includes(session.agent)
+          ) {
+            rememberChoice(session.agent);
+            restoreMode(session.agent);
+            setAgent(session.agent);
+          } else restoreMode();
+          discard(files);
+          queue([]);
+          let previous;
+          for (const t of session.turns) {
+            if (
+              !previous ||
+              t.q !== previous.q ||
+              (!["code", "review"].includes(t.role) &&
+                previous.role !== "improve")
+            )
+              add("You", t.q);
+            previous = t;
+            add(
+              (t.workflowStep ? t.workflowStep + " · " : "") + info(t),
+              t.text,
+              true,
+              t.steps,
+              tokenLine(tokens(t.usage), true),
+            );
+          }
+        };
+        if (Number.isInteger(resumeIndex) && matches[resumeIndex])
+          return resume(null, resumeIndex);
         return pick(
           "Project history",
           matches.map(
             (s) => s.name || s.turns[0]?.q.slice(0, 55) || "Untitled",
           ),
-          (_, i) => {
-            switchChat(matches[i]);
-            db.sessions = [
-              session,
-              ...db.sessions.filter((s) => s !== session),
-            ];
-            safeSave();
-            write([]);
-            remember(historyOf(session));
-            trusted.current = "";
-            if (
-              session.agent &&
-              session.agent !== "free" &&
-              installed.includes(session.agent)
-            ) {
-              db.lastAgent = session.agent;
-              safeSave();
-              restoreMode(session.agent);
-              setAgent(session.agent);
-            } else restoreMode();
-            discard(files);
-            queue([]);
-            let previous;
-            for (const t of session.turns) {
-              if (
-                !previous ||
-                t.q !== previous.q ||
-                (!["code", "review"].includes(t.role) &&
-                  previous.role !== "improve")
-              )
-                add("You", t.q);
-              previous = t;
-              add(
-                (t.workflowStep ? t.workflowStep + " · " : "") + info(t),
-                t.text,
-                true,
-                t.steps,
-                t.steps?.length ? t.steps.length + " actions" : "",
-              );
-            }
-          },
+          resume,
         );
       }
       if (cmd === "/context") {
@@ -1746,6 +1828,7 @@ function App() {
         );
       }
       if (cmd === "/files") {
+        if(desktop)return desktop.toggleFiles();
         toggleFiles((open) => !open);
         return;
       }
@@ -1858,7 +1941,7 @@ function App() {
           items: ["Cancel", "Use gateway for this chat"],
         });
         if (choice !== 1) {
-          set(input);
+          restoreInput(input);
           return;
         }
         trusted.current = route;
@@ -1904,7 +1987,7 @@ function App() {
         session,
         steps,
         signal: controller.signal,
-        mode: db.improve,
+        mode: db.improve, budget:db.tokenBudget, leanAgy:db.leanAgy,
         access: planning ? "plan" : access,
         ask,
         approved: approving ? session.pendingPlan.text : undefined,
@@ -2023,6 +2106,7 @@ function App() {
           if (edits)
             parts.push(`edited ${edits} file${edits === 1 ? "" : "s"}`);
           if (runs) parts.push(`ran ${runs} command${runs === 1 ? "" : "s"}`);
+          parts.push(tokenLine(tokens(turn.usage),true));
           const summary = parts.join("   ·   ");
           add(
             (turn.workflowStep
@@ -2045,13 +2129,13 @@ function App() {
         },
       });
       if (!completed) {
-        if (!steps.some((s) => s.role === "plan")) set(input);
+        if (!steps.some((s) => s.role === "plan")) restoreInput(input);
         return;
       }
       // Keep pasted attachment links valid until the session exits.
       if (!queued) queue([]);
     } catch (e) {
-      if (!startedTask && cmd === "/parallel" && e.message.startsWith("Cancelled")) return;
+      if (!startedTask && e.message.startsWith("Cancelled")) return;
       if (startedTask && controller.signal.aborted) {
         add(
           "Stopped",
@@ -2070,7 +2154,7 @@ function App() {
         !input.startsWith("/team ") &&
         !session.pendingPlan
       )
-        set(input);
+        restoreInput(input);
       const msg = advice(e);
       const cleanSteps = stageEvents
         .filter((s) => !["Thinking", "Progress"].includes(s.title))
@@ -2085,6 +2169,8 @@ function App() {
         cleanSteps.length ? cleanSteps.length + " events" : "",
       );
     } finally {
+      if(startedTask && db.tokenBudget && spent(session.turns)>=db.tokenBudget*.8)
+        add("Session budget",spent(session.turns).toLocaleString()+" / "+db.tokenBudget.toLocaleString()+" reported input + output · /budget to adjust");
       if (finishChanges) {
         try {
           finishChanges();
@@ -2109,6 +2195,75 @@ function App() {
   }
   const start = Math.max(0, idx - 5);
   const [selection, selectCommand] = useState(0);
+  React.useLayoutEffect(() => {
+    if (!desktop) return;
+    if (draft) {
+      desktop.draft(
+        display(pasteUnits.current) === draft
+          ? expand(pasteUnits.current)
+          : draft,
+      );
+      set("");
+    }
+    desktop.publish(
+      {
+        name: path.basename(process.cwd()),
+        agent,
+        model: db.choices[agent],
+        effort: currentEffort,
+        mode: selectedAccess,
+        busy,
+        live,
+        liveSteps,
+        log,
+        files: files.map(({ f }) => path.basename(f)),
+        showFiles,
+        changes: touchedFiles,
+        queued: promptQueue.length,
+        jobs: background.jobs.size,
+        voiceStatus,
+        voiceFrame,
+        current: db.sessions.indexOf(session),
+        sessions: db.sessions.map(
+          (s) => s.name || s.turns[0]?.q?.slice(0, 55) || "Untitled",
+        ),
+        extras: [...flowNames, ...skillNames, ...Object.keys(specialists)],
+      },
+      (m) => {
+        if (m.type === "shutdown") {
+          controller?.abort();
+          background.stopAll();
+          recording.current?.cancel();
+          app.exit();
+          return;
+        }
+        if (m.type === "pick") {
+          show(null);
+          if (m.value === null) menu.cancel?.();
+          else menu.choose(menu.items[m.value], m.value);
+          return;
+        }
+        if (dialog || menu) return;
+        if (m.type === "send" && typeof m.text === "string")
+          void submit(m.text);
+        if (m.type === "resume" && !busy && Number.isInteger(m.index))
+          void submit("/resume", false, false, m.index);
+        if (m.type === "stop") stopTurn();
+        if (m.type === "voice") void toggleRecording();
+        if (m.type === "paste") pasteImage();
+        if (m.type === "file" && typeof m.path === "string")
+          void openEditor(m.path).catch((error) =>
+            add("Editor", advice(error)),
+          );
+        if (m.type === "remove" && Number.isInteger(m.index) && files[m.index])
+          removeFile(m.index);
+        if (m.type === "cycle" && !busy)
+          changeMode(cycle(agent, selectedAccess));
+      },
+      dialog,
+      menu,
+    );
+  });
   const suggestions = voiceStatus ? [] : matchesFor(draft);
   const active = selection % suggestions.length || 0;
   const page = Math.min(6, Math.max(2, size.rows - 13));
@@ -2150,7 +2305,7 @@ function App() {
     : 0;
   const transcriptLines = useMemo(
     () =>
-      transcript({
+      desktop ? [] : transcript({
         log,
         live: dialog
           ? live === "Working…"
@@ -2184,6 +2339,7 @@ function App() {
       busy,
     ],
   );
+  if (desktop) return null;
   const maxScroll = Math.max(0, transcriptLines.length - viewRows);
   const clampedScroll = Math.min(scrollOffset, maxScroll);
   const endIdx = Math.max(0, transcriptLines.length - clampedScroll);
@@ -2329,9 +2485,7 @@ function App() {
                     onPasteCommand={
                       busy
                         ? pasteText
-                        : process.platform === "darwin"
-                          ? () => pasteImage(true)
-                          : undefined
+                        : () => pasteImage(true)
                     }
                     onMediaPath={
                       !busy
@@ -2345,6 +2499,7 @@ function App() {
                           }
                         : undefined
                     }
+                    pasteUnits={pasteUnits}
                     history={sentHistory}
                     onChange={(v) => {
                       selectCommand(0);
@@ -2395,7 +2550,7 @@ function App() {
                   ? "skill"
                   : flowNames.includes(name)
                     ? "workflow · " + db.flows[name].length + " steps"
-                    : specialists[name] ? "agent · " + specialists[name].a : commands[name]}
+                    : specialists[name] ? "agent · " + specialists[name].a : allCommands[name]}
               </Text>
             );
           })}
@@ -2407,7 +2562,9 @@ function App() {
           </Text>
         )}
       </Box>
-      <Status
+      {exitPending ? (
+        <Text color={purple} bold wrap="truncate"> Press Ctrl+C again within 2s to quit · Any other key cancels</Text>
+      ) : <Status
         label={safe(
           info({
             a: agent,
@@ -2421,16 +2578,40 @@ function App() {
             : selectedAccess
         }
         improve={db.improve}
-        sessions={db.sessions}
+        turns={session.turns} budget={db.tokenBudget}
         accent={purple}
         scroll={clampedScroll}
         touched={touchedFiles.length}
         filesOpen={showFiles}
-      />
+      />}
     </Box>
   );
 }
-if (process.argv[2] === "--rtk")
+async function handoff(pending) {
+  if (typeof pending === "string" || pending.install) {
+    const a = pending.install || pending;
+    if (pending.install) {
+      installProvider(a);
+      refreshProviders();
+      if (!installed.includes(a))
+        throw Error("CLI not detected after installation.");
+    }
+    authenticate(a);
+    db.lastAgent = a;
+    savePreferences(a);
+    activated = a;
+  } else await openGoogle(pending);
+}
+if(process.argv[2]==="--desktop-terminal"){
+  await handoff(JSON.parse(Buffer.from(process.argv[3],"base64url")).request);
+}
+else if (process.argv[2] === "--desktop-worker") {
+  const desktop=desktopBridge();
+  await render(<App desktop={desktop}/>,desktop.options).waitUntilExit();
+  process.exit();
+}
+else if (process.argv[2] === "--rtk" && process.platform!=="darwin") console.error("Automatic RTK installation is available on macOS only.");
+else if (process.argv[2] === "--rtk")
   execFileSync(
     "sh",
     [fileURLToPath(new URL("../../setup-rtk.sh", import.meta.url))],
@@ -2443,7 +2624,7 @@ else if (process.argv[2] === "workflow" && process.argv[3] === "export") {
   const file = process.argv[4];
   if (!file) throw Error("Use: tria workflow import ./file.json");
   const parsed = parseWorkflowImport(readDoc(file, 128000), agents);
-  if (!validName(parsed.name, skills()) || specialists[parsed.name])
+  if (!validName(parsed.name, skills()) || Object.hasOwn(library.flows,parsed.name))
     throw Error("Workflow name conflicts with a command, agent or skill: " + parsed.name);
   console.log(
     parsed.steps
@@ -2478,23 +2659,12 @@ else {
     } finally {
       leaveShell();
     }
+    handoffError = "";
     if (pending)
       try {
-        if (typeof pending === "string" || pending.install) {
-          const a = pending.install || pending;
-          if (pending.install) {
-            installProvider(a);
-            refreshProviders();
-            if (!installed.includes(a))
-              throw Error("CLI not detected after installation.");
-          }
-          authenticate(a);
-          db.lastAgent = a;
-          save();
-          activated = a;
-        } else openGoogle(pending);
+        await handoff(pending);
       } catch (e) {
-        console.error(e.message);
+        handoffError = safe(e.message);
       }
   } while (pending);
 }

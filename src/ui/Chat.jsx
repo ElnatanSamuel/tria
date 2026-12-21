@@ -2,7 +2,7 @@ import { fileLink, styleLinks } from "./links.mjs";
 import React from "react";
 import { Box, Text } from "ink";
 import { knot, showKnot } from "../core/brand.mjs";
-import { usageSummary } from "../core/usage.mjs";
+import { totals, tokenLine, spent } from "../core/usage.mjs";
 const number = new Intl.NumberFormat("en", {
   maximumFractionDigits: 1,
   notation: "compact",
@@ -28,13 +28,14 @@ export function Status({
   label,
   mode,
   improve,
-  sessions,
+  turns,
+  budget,
   accent,
   scroll = 0,
   touched = 0,
   filesOpen = false,
 }) {
-  const { today, seven, missing } = usageSummary(sessions);
+  const stats = totals(turns);
   return (
     <Box width="100%" justifyContent="space-between" paddingX={1}>
       <Box flexShrink={1}>
@@ -58,8 +59,12 @@ export function Status({
         )}
         <Text>
           {" "}
-          {number.format(today)} today · {number.format(seven)} 7d
-          {missing ? " *" : ""}
+          {(process.stdout.columns || 80) < 76
+            ? "/usage"
+            : "Session · " + tokenLine(stats, true)}
+          {budget && spent(turns) >= budget * 0.8
+            ? " ⚠ " + number.format(spent(turns)) + "/" + number.format(budget)
+            : ""}
         </Text>
       </Box>
     </Box>

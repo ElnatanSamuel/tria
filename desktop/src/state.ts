@@ -1,0 +1,112 @@
+export type Question = {
+  id: number | string;
+  title: string;
+  details?: string;
+  items?: string[];
+  free?: boolean;
+  searchable?: boolean;
+};
+export type Step = { title: string; detail?: string; lines?: string[] };
+export type Entry = {
+  title: string;
+  rich?: boolean;
+  body: string;
+  summary?: string;
+  steps?: Step[];
+  attachments?: string[];
+};
+export type Change = {
+  path: string;
+  diff?: string;
+  added?: number;
+  removed?: number;
+};
+export type State = {
+  name: string;
+  demo?: boolean;
+  agent: string;
+  mode: string;
+  model?: string;
+  effort?: string;
+  log: Entry[];
+  changes: Change[];
+  busy: string;
+  live: string;
+  liveSteps: Step[];
+  jobs?: number;
+  queued: number;
+  files: string[];
+  sessions: string[];
+  current: number;
+  extras: string[];
+  question?: Question | null;
+  voiceStatus?: string;
+  voiceFrame?: { partial: string; levels: number[] };
+  showFiles?: boolean;
+};
+export const empty: State = {
+  name: "",
+  agent: "",
+  mode: "manual",
+  log: [],
+  changes: [],
+  busy: "",
+  live: "",
+  liveSteps: [],
+  queued: 0,
+  files: [],
+  sessions: [],
+  current: -1,
+  extras: [],
+};
+export type Message =
+  | ({ type: "progress" } & Omit<State, "log" | "changes">)
+  | ({ type: "state" } & State)
+  | { type: "draft" | "error"; text: string }
+  | { type: "offline" | "toggleFiles" | "close" }
+  | { type: "ready"; name: string }
+  | ({ type: "approval" } & Question)
+  | { type: "stage"; title: string }
+  | { type: "stream" | "turn" | "notice"; text: string }
+  | { type: "activity"; step: Step }
+  | { type: "idle" | "new" };
+export function sample(s: State, e: Message): State {
+  switch (e.type) {
+    case "ready":
+      return { ...empty, name: e.name, demo: true, agent: "demo" };
+    case "new":
+      return { ...empty, name: s.name, demo: true, agent: "demo" };
+    case "stage":
+      return { ...s, busy: e.title };
+    case "approval":
+      return { ...s, question: e };
+    case "activity": {
+      const { detail, lines } = e.step;
+      const changes =
+        detail && lines?.length
+          ? [
+              {
+                path: detail,
+                added: lines.filter((l) => l.startsWith("+")).length,
+                removed: lines.filter((l) => l.startsWith("-")).length,
+                diff: lines.join("\n"),
+              },
+            ]
+          : s.changes;
+      return { ...s, changes, liveSteps: [...s.liveSteps, e.step] };
+    }
+    case "turn":
+    case "notice":
+      return {
+        ...s,
+        live: "",
+        liveSteps: [],
+        log: [...s.log, { title: s.busy, body: e.text, steps: s.liveSteps }],
+        changes: s.changes,
+      };
+    case "idle":
+      return { ...s, busy: "", live: "", question: null };
+    default:
+      return s;
+  }
+}

@@ -1,3 +1,4 @@
+import { preferences } from "./preferences.mjs";
 import { workflowStore } from "./flow-store.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,6 +26,7 @@ export function openProject() {
       throw Error("Corrupt project state (" + file + "): " + e.message);
     }
   }
+  const savePreferences = preferences(home, file, db);
   const library = workflowStore(home, file);
   Object.defineProperty(db, "flows", {
     value: library.flows,
@@ -37,6 +39,8 @@ export function openProject() {
         throw Error("Project state changed in another window. Restart Tria before saving.");
     }
     library.save();
+    if (Array.isArray(db.sessions) && db.sessions.length > 50)
+      db.sessions = db.sessions.slice(-50);
     const next = JSON.stringify(db);
     const temp = file + "." + randomUUID();
     fs.writeFileSync(temp, next, { flag: "wx", mode: 0o600 });
@@ -48,5 +52,5 @@ export function openProject() {
       throw e;
     }
   };
-  return { db, save, refreshFlows: library.refresh };
+  return { db, save, savePreferences, refreshFlows: library.refresh };
 }

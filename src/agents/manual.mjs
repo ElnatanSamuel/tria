@@ -38,8 +38,17 @@ export function inspect(file) {
     typeof file !== "string" ||
     !file ||
     /[\x00-\x1f]/.test(file) ||
+    (process.platform === "win32" &&
+      (file.includes(":") ||
+        file
+          .split(/[\\/]/)
+          .some(
+            (part) =>
+              /[. ]$/.test(part) ||
+              /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part),
+          ))) ||
     path.isAbsolute(file) ||
-    file.split("/").some((x) => !x || x === "." || x === "..")
+    file.split(/[\\/]/).some((x) => !x || x === "." || x === "..")
   )
     throw Error("Invalid project path.");
   const absolute = path.resolve(file);

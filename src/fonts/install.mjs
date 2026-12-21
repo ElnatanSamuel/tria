@@ -48,13 +48,16 @@ export function settingsWithFonts(source, mac) {
 
 export function installFonts(home = os.homedir(), platform = process.platform) {
   const mac = platform === "darwin";
-  if (!mac && platform !== "linux") return;
-  const dir = mac
-    ? path.join(home, "Library/Fonts")
-    : path.join(
-        process.env.XDG_DATA_HOME || path.join(home, ".local/share"),
-        "fonts",
-      );
+  const win = platform === "win32";
+  if (!mac && !win && platform !== "linux") return;
+  const dir = win
+    ? path.join(process.env.LOCALAPPDATA, "Microsoft", "Windows", "Fonts")
+    : mac
+      ? path.join(home, "Library/Fonts")
+      : path.join(
+          process.env.XDG_DATA_HOME || path.join(home, ".local/share"),
+          "fonts",
+        );
   fs.mkdirSync(dir, { recursive: true });
   const dest = path.join(dir, font);
   if (!fs.existsSync(dest)) {
@@ -63,11 +66,25 @@ export function installFonts(home = os.homedir(), platform = process.platform) {
       dest,
       fs.constants.COPYFILE_EXCL,
     );
-    if (!mac) spawnSync("fc-cache", [dir], { timeout: 10000 });
+    if (!mac && !win) spawnSync("fc-cache", [dir], { timeout: 10000 });
   }
-  const config = mac
-    ? path.join(home, "Library/Application Support")
-    : process.env.XDG_CONFIG_HOME || path.join(home, ".config");
+  if (win) {
+    const reg = path.join(process.env.SystemRoot, "System32", "reg.exe");
+    const key = "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts";
+    const name = "Noto Serif Ethiopic (TrueType)";
+    const opts = { timeout: 5000, windowsHide: true, stdio: "ignore" };
+    if (
+      spawnSync(reg, ["query", key, "/v", name], opts).status !== 0 &&
+      spawnSync(reg, ["add", key, "/v", name, "/t", "REG_SZ", "/d", dest], opts)
+        .status !== 0
+    )
+      throw Error("Unable to register the user font.");
+  }
+  const config = win
+    ? process.env.APPDATA
+    : mac
+      ? path.join(home, "Library/Application Support")
+      : process.env.XDG_CONFIG_HOME || path.join(home, ".config");
   const user = path.join(config, "Code/User");
   if (!fs.existsSync(user)) return;
   const file = path.join(user, "settings.json");
@@ -86,9 +103,7 @@ export function installFonts(home = os.homedir(), platform = process.platform) {
   } finally {
     fs.rmSync(tmp, { force: true });
   }
-  console.log(
-    "Added Ethiopic font fallbacks to VS Code user settings. Reopen terminals to apply.",
-  );
+  return true;
 }
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url)
-  installFonts();
+  if (installFonts()) console.log("Added Ethiopic font fallbacks to VS Code user settings. Reopen terminals to apply.");

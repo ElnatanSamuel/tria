@@ -182,7 +182,7 @@ export async function specialistMenu({
       "/" + name + " · all projects",
       [
         "Save agent",
-        "Harness / model / effort · " +
+        "CLI / model / effort · " +
           (step.a
             ? [step.a, step.model || "default", step.effort]
                 .filter(Boolean)
@@ -203,16 +203,16 @@ export async function specialistMenu({
     }
     if (choice === 1) {
       if (
-        (await choose("Harness", [
+        (await choose("CLI", [
           "Follow current selection",
-          "Pin a harness and model",
+          "Pin a coding CLI and model",
         ])) === 0
       ) {
         delete step.a;
         delete step.model;
         delete step.effort;
       } else {
-        if (!available.length) throw Error("Install a harness with /auth.");
+        if (!available.length) throw Error("Install a coding CLI with /auth.");
         Object.assign(step, await route("Agent"));
       }
     }
@@ -257,7 +257,7 @@ export async function specialistMenu({
       );
       add(
         "Agent exported",
-        file + " · includes the resolved harness and model.",
+        file + " · includes the resolved CLI and model.",
       );
       return;
     }

@@ -1,7 +1,6 @@
 import { account } from "./account.mjs";
 import { envFor } from "./profiles.mjs";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { execTool } from "../core/process.mjs";
 
 const cache = new Map();
 async function cached(key, load) {
@@ -46,7 +45,7 @@ export function agyLevels(ids, model) {
 }
 export async function agyModels() {
   return cached("agy", async () => {
-    const { stdout } = await promisify(execFile)("agy", ["models"], {
+    const { stdout } = await execTool("agy", ["models"], {
       env: envFor("agy"),
       timeout: 15000,
     });
@@ -60,7 +59,7 @@ export async function levels(a, model = "") {
   if (a === "agy") return agyLevels(await agyModels(), model);
   if (!["claude", "free", "gemini"].includes(a)) return [];
   return cached(a, async () => {
-    const { stdout, stderr } = await promisify(execFile)(
+    const { stdout, stderr } = await execTool(
       a === "free" ? "claude" : a,
       ["--help"],
       { env: envFor(a), timeout: 6000 },

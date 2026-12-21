@@ -1,5 +1,6 @@
 import "./test-sandbox.mjs";
 import test from "node:test";
+import { fixtureProgram } from "./fixture.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -143,9 +144,9 @@ test("live stdio handshake with fixture processes", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-rpc-")),
     old = process.env.PATH;
   try {
-    process.env.PATH = dir + ":" + old;
+    process.env.PATH = dir + path.delimiter + old;
     for (const agent of ["codex", "claude"]) {
-      fs.writeFileSync(
+      fixtureProgram(
         path.join(dir, agent),
         `#!/usr/bin/env node
 const rl=require('node:readline').createInterface({input:process.stdin})
@@ -165,7 +166,6 @@ if(x.type==='user')send({type:'control_request',request_id:'r',request:{subtype:
 if(x.type==='control_response'&&x.response.response.updatedInput.answers['Name?']==='Ada')send({type:'result',result:'OK',session_id:'known'})
 })
 `,
-        { mode: 0o700 },
       );
       const result = await run(
         agent,
@@ -182,7 +182,7 @@ if(x.type==='control_response'&&x.response.response.updatedInput.answers['Name?'
     }
   } finally {
     process.env.PATH = old;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 test("MCP forms require explicit submission and decline secrets", async () => {
@@ -261,7 +261,7 @@ test("Antigravity streams paths, commands and local edits before the result", as
   const events = [];
   try {
     fs.writeFileSync("sample.txt", "before\n");
-    fs.writeFileSync(
+    fixtureProgram(
       path.join(dir, "agy"),
       `#!/usr/bin/env node
 const send = (tool_name, args) => console.log(JSON.stringify({
@@ -273,9 +273,8 @@ send("edit_file",{TargetFile:"sample.txt"});
 require("node:fs").writeFileSync("sample.txt","after\\n");
 setTimeout(()=>console.log(JSON.stringify({event:"result",result:{response:"OK"}})),400);
 `,
-      { mode: 0o700 },
     );
-    process.env.PATH = dir + ":" + old;
+    process.env.PATH = dir + path.delimiter + old;
     await run(
       "agy",
       "",
@@ -296,18 +295,20 @@ setTimeout(()=>console.log(JSON.stringify({event:"result",result:{response:"OK"}
     assert.equal(events[4], "done");
   } finally {
     process.env.PATH = old;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 test("Antigravity macOS plan keeps the server under the project write guard", async () => {
-  const { agyLaunch } = await import("../src/agents/activity.mjs");
+  const { launch } = await import("../src/agents/activity.mjs");
   const args = cliFlags("agy", "plan");
-  const [bin, argv] = agyLaunch(args, "plan", "darwin");
+  const [bin, argv] = launch("agy", args, "plan", "darwin");
   assert.equal(bin, "/usr/bin/sandbox-exec");
-  assert.match(argv[1], /deny file-write/);
+  assert.match(argv[1], /\(deny file-write\*\)/);
+  assert.match(argv[1], /\(allow file-write\*/);
+  assert.match(argv[1], /deny file-write\* /);
   assert.match(argv[1], /deny file-read/);
   assert.deepEqual(argv.slice(2), ["agy", "--no-server", "--mode", "plan"]);
-  assert.deepEqual(agyLaunch([], "manual", "darwin"), ["agy", []]);
+  assert.deepEqual(launch("agy", [], "manual", "darwin"), ["agy", []]);
 });
 
 test("Manual gates every edit separately for all routes", async () => {
@@ -389,12 +390,12 @@ test("Claude, Free, Gemini and Codex emit a named diff before the final response
   const old = process.env.PATH,
     gateway = process.env.ANTHROPIC_BASE_URL;
   try {
-    process.env.PATH = dir + ":" + old;
+    process.env.PATH = dir + path.delimiter + old;
     process.env.ANTHROPIC_BASE_URL = "http://localhost:8765";
     for (const a of ["claude", "free", "gemini", "codex"]) {
       const file = a + ".txt";
       fs.writeFileSync(file, "old\n");
-      fs.writeFileSync(
+      fixtureProgram(
         path.join(dir, a === "free" ? "claude" : a),
         `#!/usr/bin/env node
 const file=${JSON.stringify(file)};
@@ -422,7 +423,6 @@ if(${a === "codex"}){
   send({type:"result",result:"DONE"});
 }
 `,
-        { mode: 0o700 },
       );
       const events = [];
       await run(
@@ -449,7 +449,7 @@ if(${a === "codex"}){
     process.env.PATH = old;
     if (gateway === undefined) delete process.env.ANTHROPIC_BASE_URL;
     else process.env.ANTHROPIC_BASE_URL = gateway;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -606,7 +606,7 @@ test("plain json fences do not trigger manual edit prompts and inspect guards pa
   const old = process.cwd();
   try {
     fs.mkdirSync(real);
-    fs.symlinkSync(real, link);
+    fs.symlinkSync(real, link, process.platform === "win32" ? "junction" : "dir");
     fs.writeFileSync(path.join(real, "ok.txt"), "hello");
     process.chdir(link);
     assert.equal(inspect("ok.txt"), "hello");
@@ -1109,14 +1109,13 @@ test("Claude workflow events show nested file reads once and keep the final answ
     { type: "result", result: "Ready" },
   ];
   try {
-    fs.writeFileSync(
+    fixtureProgram(
       path.join(dir, "claude"),
       "#!/usr/bin/env node\nfor(const event of " +
         JSON.stringify(events) +
         ")console.log(JSON.stringify(event));",
-      { mode: 0o700 },
     );
-    process.env.PATH = dir + ":" + old;
+    process.env.PATH = dir + path.delimiter + old;
     const f = fixture();
     delete f.execute;
     f.steps = [{ a: "claude", role: "chat", model: "test" }];
@@ -1134,7 +1133,7 @@ test("Claude workflow events show nested file reads once and keep the final answ
     assert.doesNotMatch(JSON.stringify(shown), /not part of the answer/);
   } finally {
     process.env.PATH = old;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -1210,6 +1209,7 @@ test("task routes isolate checks, local menus and agent turns", async () => {
     "/help",
     "/tools",
     "/changes",
+    "/fonts",
     "/files",
     "/next",
   ])
@@ -1329,7 +1329,7 @@ test("workflows migrate across project folders without sharing chat or losing co
     );
     assert.equal(workflowStore(dir, project("a")).flows.review, undefined);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -1337,16 +1337,7 @@ test("voice helper inserts a draft only after finish and discards cancelled spee
   const { dictate, appendTranscript } = await import("../src/ui/dictation.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-voice-"));
   try {
-    const bin = path.join(dir, "voice");
-    fs.writeFileSync(
-      bin,
-      `#!/bin/sh
-echo '{"status":"Listening"}'
-read action
-echo '{"text":"hello world"}'
-`,
-      { mode: 0o700 },
-    );
+    const bin = fixtureProgram(path.join(dir,"voice"),`console.log(JSON.stringify({status:"Listening"}));process.stdin.resume();process.stdin.on("end",()=>console.log(JSON.stringify({text:"hello world"})))`);
     const first = dictate(() => {}, bin);
     first.finish();
     assert.equal(
@@ -1448,16 +1439,7 @@ test("Whisper passes paths as separate arguments and normalizes the transcript",
   const { transcribeWav } = await import("../src/ui/whisper.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria local voice "));
   try {
-    const cli = path.join(dir, "voice test");
-    fs.writeFileSync(
-      cli,
-      `#!/bin/sh
-test "$2" = "my model" && test "$4" = "audio file.wav" || exit 1
-echo " A draft"
-echo "for review. "
-`,
-      { mode: 0o700 },
-    );
+    const cli = fixtureProgram(path.join(dir,"voice test"),`if(process.argv[3]!=="my model"||process.argv[5]!=="audio file.wav")process.exit(1); console.log(" A draft");console.log("for review. ")`);
     const config = { cli, model: "my model" };
     assert.equal(
       await transcribeWav(config, "audio file.wav"),
@@ -1468,7 +1450,7 @@ echo "for review. "
       { name: "AbortError" },
     );
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -1524,22 +1506,11 @@ test("Amharic selects multilingual Whisper for live and final text", async () =>
   const { whisperConfig, transcribeWav } =
     await import("../src/ui/whisper.mjs");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tria-am-"));
-  const cli = path.join(root, "whisper-cli"),
-    english = path.join(root, "ggml-small.en-q5_1.bin"),
+  const english = path.join(root, "ggml-small.en-q5_1.bin"),
     multi = path.join(root, "multi.bin");
   const old = { ...process.env };
   try {
-    fs.writeFileSync(
-      cli,
-      `#!/bin/sh
-while [ "$#" -gt 0 ]; do
- if [ "$1" = "-l" ] && [ "$2" = "am" ]; then echo 'ሰላም ዓለም'; exit 0; fi
- shift
-done
-exit 1
-`,
-      { mode: 0o700 },
-    );
+    const cli=fixtureProgram(path.join(root,"whisper-cli"),`if(process.argv[process.argv.indexOf("-l")+1]!=="am")process.exit(1);console.log("ሰላም ዓለም")`);
     fs.writeFileSync(english, "");
     fs.writeFileSync(multi, "");
     process.env.TRIA_WHISPER_CLI = cli;
@@ -1568,18 +1539,7 @@ test("Apple inline transcription delivers levels, drafts and the final text sepa
   const { dictate } = await import("../src/ui/dictation.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-apple-"));
   try {
-    const cli = path.join(dir, "mic");
-    fs.writeFileSync(
-      cli,
-      `#!/bin/sh
-echo '{"status":"Apple"}'
-echo '{"level":"0.55"}'
-echo '{"partial":"A test"}'
-read action
-echo '{"text":"A test sentence."}'
-`,
-      { mode: 0o700 },
-    );
+    const cli = fixtureProgram(path.join(dir,"mic"),`for(const event of [{status:"Apple"},{level:"0.55"},{partial:"A test"}])console.log(JSON.stringify(event));process.stdin.resume();process.stdin.on("end",()=>console.log(JSON.stringify({text:"A test sentence."})))`);
     let ready;
     const partial = new Promise((resolve) => (ready = resolve));
     const events = [];
@@ -1601,7 +1561,7 @@ echo '{"text":"A test sentence."}'
       { partial: "A test" },
     ]);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -1714,7 +1674,7 @@ for (const [language, first, second] of [
         assert.deepEqual(sizes, [320000, 328000, 75200, 75200]);
       } finally {
         await live.stop();
-        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
       }
     },
   );
@@ -1731,14 +1691,14 @@ test("font setup works across projects and preserves VS Code JSONC on upgrades",
       file,
       '{\n // existing\n "editor.fontFamily": "Geist Mono, monospace",\n}\n',
     );
-    installFonts(home, "darwin");
+    assert.equal(installFonts(home, "darwin"), true);
     const first = fs.readFileSync(file, "utf8");
     assert.match(first, /\/\/ existing/);
     assert.match(first, /Geist Mono, Nyala, 'Noto Serif Ethiopic', monospace/);
     assert.ok(
       fs.existsSync(path.join(home, "Library/Fonts/NotoSerifEthiopic-VF.ttf")),
     );
-    installFonts(home, "darwin");
+    assert.equal(installFonts(home, "darwin"), undefined);
     assert.equal(fs.readFileSync(file, "utf8"), first);
     fs.writeFileSync(file, "{broken");
     assert.throws(() => installFonts(home, "darwin"), /invalid JSONC/);
@@ -1772,7 +1732,7 @@ test("saved project permissions survive reopening without restoring Full Access"
     }
   } finally {
     process.chdir(cwd);
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -2327,4 +2287,106 @@ test("one Parallel draft offers another task or cancellation without a run optio
   });
   assert.ok(sawDraft);
   assert.equal(batch,undefined);
+});
+
+test("usage keeps provider totals, cache and session input/output distinct", async () => {
+  const { totals, spent, usageReport, promptSize } = await import("../src/core/usage.mjs");
+  const turns = [{ a: "agy", usage: {input_tokens: 127684, output_tokens: 27661, total_tokens: 2002873, cached_input_tokens: 9000} }];
+  assert.equal(spent(turns), 155345);
+  assert.deepEqual(totals(turns), {input:127684,output:27661,total:2002873,cache:9000});
+  assert.equal(totals([{usage:{}}]).cache, undefined);
+  assert.deepEqual(promptSize("ሀ","abcdሀ"), {request:3,added:4,manual:0});
+  const report = usageReport({turns}, [{turns},{turns:[{usage:{input_tokens:1}}]}]);
+  assert.match(report,/127,685/);
+  assert.match(report,/2,002,873/);
+});
+
+test("minimal agy uses a separate launch option and budget can stop the next step", async () => {
+  const { acpArgs } = await import("../src/agents/agy-turn.mjs");
+  assert.deepEqual(acpArgs("plan",true), [...acpArgs("plan"),"--include-default-customizations=false"]);
+  const f = fixture();
+  f.steps = [{a:"agy",role:"chat",model:"demo"}];
+  f.leanAgy = true;
+  f.budget = 100;
+  f.ask = answers(0);
+  let calls = 0;
+  f.execute = async (a,m,p,files,sig,emit,r,opts) => {
+    calls++;
+    assert.equal(opts.leanAgy,true);
+    return {text:"ok",a,usage:{input_tokens:70,output_tokens:10}};
+  };
+  await runWorkflow(f);
+  assert.equal(f.session.turns[0].promptSize.request,4);
+  assert.equal(await runWorkflow(f),false);
+  assert.equal(calls,1);
+});
+
+test("folding preserves the full paste including the middle", async () => {
+  const { pasteBlock, expand, display } = await import("../src/ui/pastes.mjs");
+  assert.equal(pasteBlock("short"), null);
+  const raw = "ሰላም\n" + "a".repeat(55000) + "\nmiddle\n" + "b".repeat(3000) + "\nend";
+  const block = pasteBlock(raw.replaceAll("\n","\r\n"));
+  const parts = ["Q ", block, " done"];
+  assert.equal(display(parts), "Q [Pasted 5 lines] done");
+  assert.equal(expand(parts), "Q " + raw + " done");
+});
+
+test("fresh chat after /clear gets the tree again without resuming the old thread", async () => {
+  const f = fixture();
+  f.steps = [{ a: "agy", role: "chat", model: "demo" }];
+  const prompts = [];
+  const ids = [];
+  f.execute = async (a, model, prompt, files, signal, stream, role, { id }) => {
+    ids.push(id);
+    prompts.push(prompt);
+    return { a, text: "ok", nativeId: "thread" };
+  };
+  await runWorkflow(f);
+  await runWorkflow(f);
+  const fresh = fixture();
+  fresh.execute = f.execute;
+  fresh.steps = f.steps;
+  await runWorkflow(fresh);
+  assert.deepEqual(ids, [undefined, "thread", undefined]);
+  assert.match(prompts[2], /Project tree:\n\./);
+  assert.match(prompts[0], /Project tree:\n\./);
+  assert.doesNotMatch(prompts[1], /Project tree:/);
+});
+
+test("audit fixes: readCommand --flag=path, hasBlockedPath symlink/~/ and .tria-cli, claudeRoute apiKeyHelper", async () => {
+  const { readCommand, hasBlockedPath } = await import(
+    "../src/agents/interaction.mjs"
+  );
+  const { claudeRoute } = await import("../src/agents/profiles.mjs");
+  const { policy } = await import("../src/core/project.mjs");
+
+  const origCwd = process.cwd();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-audit-"));
+  try {
+    process.chdir(dir);
+    fs.writeFileSync("a.js", "a\n");
+    fs.writeFileSync(".env", "SECRET=1\n");
+    assert.equal(readCommand("diff --from-file=.env a.js"), false);
+    assert.equal(readCommand("diff --to-file=~/.ssh/id_rsa a.js"), false);
+    assert.equal(readCommand("diff a.js a.js"), true);
+
+    assert.equal(policy().blocked(path.join(os.homedir(), ".tria-cli", "state.json")), true);
+    assert.equal(hasBlockedPath({ file_path: "~/.tria-cli/state.json" }), true);
+    const link = path.join(dir, "innocent.txt");
+    fs.symlinkSync(path.join(dir, ".env"), link);
+    assert.equal(hasBlockedPath({ file_path: link }), true);
+
+    fs.mkdirSync(".claude", { recursive: true });
+    fs.writeFileSync(
+      path.join(".claude", "settings.json"),
+      JSON.stringify({ apiKeyHelper: "echo hi" }),
+    );
+    assert.equal(
+      claudeRoute(),
+      "project apiKeyHelper (executes local command)",
+    );
+  } finally {
+    process.chdir(origCwd);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

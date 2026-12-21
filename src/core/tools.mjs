@@ -3,63 +3,9 @@ import { policy } from "./project.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { execTool } from "../core/process.mjs";
 import { envFor } from "../agents/profiles.mjs";
-export const commands = {
-  agent: "Switch coding harness",
-  agents: "Run or create specialist agents",
-  harness: "Choose a coding CLI",
-  models: "Select model or enter an ID",
-  effort: "Set reasoning effort for the selected model",
-  workflow: "Build, manage or run workflows",
-  parallel: "Run different tasks in Git worktrees",
-  usage: "Check tokens and limits",
-  tasks: "Running tasks and queue · Ctrl+K",
-  stop: "Stop current turn and pause queue",
-  next: "Stop current turn and start next",
-  queue: "Manage or remove queued prompts",
-  copy: "Copy last question, answer or entire chat",
-  mouse: "Use Tria drag-to-copy or native selection",
-  doctor: "Check providers, sign-in and MCP",
-  changes: "Show session changes",
-  undo: "Review and restore a file from a turn",
-  update: "Install from a trusted release folder",
-  editor: "Select editor",
-  open: "Open file in editor · Ctrl+E",
-  search: "Find a saved chat",
-  rename: "Name current chat",
-  delete: "Delete current local chat",
-  export: "Export chat to Markdown",
-  resume: "Open history",
-  clear: "Fresh chat · keep history",
-  new: "Start fresh",
-  attach: "Choose image, audio or dictation",
-  voice: "Dictation · English, Amharic or Apple",
-  transcribe: "Dictate a draft · Ctrl+R",
-  auto: "Toggle audio routing",
-  tools: "More tools & preferences",
-  help: "All commands",
-  exit: "Quit Tria",
-};
-export const settingsCommands = {
-  mode: "Select permission mode",
-  permissions: "View or revoke saved approvals",
-  auth: "Sign in with a native CLI",
-  improve: "Improve prompts before sending",
-  rtk: "View command savings",
-  rules: "Project rules (TRIA.md)",
-  mcp: "Agent MCP connections",
-  ignore: "Exclude a path or glob (.triaignore)",
-  context: "Pin extra notes for this chat",
-  handoff: "Preview context shared on agent switch",
-  checkpoint: "Save Git snapshot of tracked files",
-  diff: "Inspect tracked changes",
-  files: "Toggle touched files pane",
-  sessions: "Show saved native threads",
-  detach: "Start fresh provider sessions here",
-  native: "Open saved Google chat in its native CLI",
-};
+export {commands, settingsCommands} from "./commands.mjs";
 export const roles = ["plan", "code", "review", "improve"];
 export const rules = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", "TRIA.md"];
 export function readDoc(file, limit = 48000) {
@@ -154,7 +100,7 @@ export function redact(text) {
 }
 export async function mcp(a, args, signal) {
   const cmd = a === "free" ? "claude" : a;
-  const { stdout, stderr } = await promisify(execFile)(cmd, args, {
+  const { stdout, stderr } = await execTool(cmd, args, {
     signal,
     timeout: 25000,
     env: envFor(a),

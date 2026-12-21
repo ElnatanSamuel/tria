@@ -9,3 +9,9 @@ coverage/
 *.key
 *.pem
 .DS_Store
+desktop/.toolchain/
+desktop/out/
+desktop/src-tauri/resources/
+desktop/src-tauri/binaries/
+desktop/src-tauri/gen/
+desktop/src-tauri/target/

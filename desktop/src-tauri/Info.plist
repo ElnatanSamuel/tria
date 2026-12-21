@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>NSMicrophoneUsageDescription</key><string>Record audio when you start dictation in Tria.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Transcribe your voice into an editable draft.</string>
+</dict></plist>

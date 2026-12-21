@@ -369,7 +369,7 @@ export function routePicker(db, ask, work, available) {
     const a =
       available[
         await choose(
-          label + " · Choose harness",
+          label + " · Choose CLI",
           available.map((a) => (a === "free" ? "Custom Gateway" : a)),
         )
       ];

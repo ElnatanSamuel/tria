@@ -1,3 +1,4 @@
+import { promptSize } from "./usage.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -47,6 +48,7 @@ export async function runParallel({
   task,
   agents,
   team,
+  leanAgy = false,
   models = {},
   access = "manual",
   signal,
@@ -95,7 +97,12 @@ export async function runParallel({
           try {
             let baseline = base;
             for (const id of wait) {
-              const prior = await jobs.get(id);
+              let prior;
+              try {
+                prior = await jobs.get(id);
+              } catch {
+                throw Error("Prerequisite " + id + " failed.");
+              }
               signal?.throwIfAborted();
               if (!prior.diff) continue;
               if (
@@ -123,19 +130,22 @@ export async function runParallel({
               : ask;
             const profile = team?.[a];
             const mode = profile && !profile.write ? "plan" : access;
+            const outbound =
+              (profile?.instruction ? profile.instruction + "\n" : "") +
+              (profile?.task || task) +
+              "\nWork only inside: " +
+              dir;
             const res = await execute(
               profile?.a || a,
               profile?.model ?? models[a] ?? "",
-              (profile?.instruction ? profile.instruction + "\n" : "") +
-                (profile?.task || task) +
-                "\nWork only inside: " +
-                dir,
+              outbound,
               [],
               signal,
               () => {},
               mode === "plan" ? "review" : "code",
               {
                 mode,
+                leanAgy,
                 effort: profile?.effort,
                 cwd: dir,
                 ask: agentAsk,
@@ -144,7 +154,9 @@ export async function runParallel({
                   : undefined,
               },
             );
-            if (profile && mode === "plan") {
+            res.promptSize = promptSize(profile?.task || task, outbound);
+            if ((profile?.a || a) === "agy") res.leanAgy = leanAgy;
+            if (mode === "plan") {
               status[a] = "Done";
               onStatus?.({ ...status });
               return { a, res, diff: "", files: [] };

@@ -70,6 +70,10 @@ export default function Dialog({
           Math.min(last, Math.min(o, last) + (k.pageUp ? -height : height)),
         ),
       );
+    if (request.usage && (k.upArrow || k.downArrow)) {
+      scroll(o => Math.max(0, Math.min(last, o + (k.upArrow ? -1 : 1))));
+      return;
+    }
     if (free) return;
     if (k.tab && expandable) {
       expand((v) => !v);
@@ -90,6 +94,7 @@ export default function Dialog({
     0,
     Math.min(index - Math.floor(count / 2), items.length - count),
   );
+  const usage = request.usage;
   return (
     <Box
       flexDirection="column"
@@ -100,9 +105,11 @@ export default function Dialog({
       {lines.slice(top, top + height).map((line, i) => (
         <Text
           key={i}
-          bold={!top && !i}
+          bold={(!top && !i) || (usage && /^(Session|Project|#\d+) ·?/.test(line))}
           color={
-            !top && !i
+            usage && /[█░]/.test(line)
+              ? (parseFloat(line.match(/([\d.]+)% left/)?.[1]) <= 10 ? "#ff7292" : "#8be4dd")
+              : !top && !i
               ? color
               : line.startsWith("+ ")
                 ? "green"
@@ -148,7 +155,7 @@ export default function Dialog({
             lines.length +
             "  "
           : ""}
-        {free ? "Enter submit" : "↑↓ select  Enter confirm"} Esc cancel{" "}
+        {usage ? "↑↓ scroll  Enter/Esc close" : free ? "Enter submit  Esc cancel" : "↑↓ select  Enter confirm  Esc cancel"}{" "}
         {last ? "Ctrl+P/N chat" : "PgUp/Dn chat"}
         {wheelMode ? " · Drag chat to copy" : ""}
       </Text>

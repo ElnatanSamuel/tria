@@ -1,0 +1,74 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde_json::{json, Value};
+use std::{io::{BufRead, BufReader, Write},process::{Child, Command, Stdio},sync::Mutex};
+use tauri::{AppHandle, Manager, State, ipc::Channel};
+use tauri_plugin_dialog::DialogExt;
+
+#[derive(Default)]
+struct Engine(Mutex<Option<Child>>);
+fn stop(engine: &Engine) {
+    if let Some(mut child) = engine.0.lock().unwrap().take() {
+        drop(child.stdin.take());
+        for _ in 0..30 {
+            if let Ok(Some(_)) = child.try_wait() {return;}
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+#[tauri::command]
+async fn open_project(app: AppHandle, engine: State<'_, Engine>, target: String, events: Channel<Value>) -> Result<bool,String> {
+    let demo = target == "demo";
+    let dir = if demo {std::env::temp_dir()} else if target == "chat" {
+        let chat = app.path().app_data_dir().map_err(|e|e.to_string())?.join("Local chats");
+        std::fs::create_dir_all(&chat).map_err(|e|e.to_string())?;
+        chat
+    } else if target == "folder" {
+        let Some(folder) = app.dialog().file().blocking_pick_folder() else {return Ok(false)};
+        folder.into_path().map_err(|e|e.to_string())?
+    } else {return Err("Unknown workspace".into())};
+    let resources = app.path().resource_dir().map_err(|e|e.to_string())?;
+    let runtime = std::env::current_exe().map_err(|e|e.to_string())?.with_file_name(if cfg!(windows) {"tria-node.exe"} else {"tria-node"});
+    let mut command = Command::new(runtime);
+    command.arg(resources.join("resources/engine/worker/main.mjs")).current_dir(dir)
+        .env_remove("NODE_OPTIONS").env_remove("NODE_PATH")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    if demo {command.arg("--demo");}
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    stop(&engine);
+    let mut child=command.spawn().map_err(|e|format!("Cannot start Tria engine: {e}"))?;
+    let stdout=child.stdout.take().unwrap();
+    *engine.0.lock().unwrap()=Some(child);
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(event)=serde_json::from_str(&line) {
+                if events.send(event).is_err() {break;}
+            }
+        }
+        let _=events.send(json!({"type":"offline"}));
+    });
+    Ok(true)
+}
+
+#[tauri::command]
+fn request(engine: State<Engine>, message: Value) -> Result<(),String>{
+    let mut lock=engine.0.lock().unwrap();
+    let input=lock.as_mut().and_then(|c|c.stdin.as_mut()).ok_or("Open a project first")?;
+    writeln!(input,"{message}").map_err(|e|e.to_string())
+}
+
+fn main(){
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Engine::default())
+        .invoke_handler(tauri::generate_handler![open_project,request])
+        .build(tauri::generate_context!()).expect("Tria Desktop initialization failed")
+        .run(|app,event| if matches!(event,tauri::RunEvent::Exit){stop(&app.state::<Engine>())});
+}

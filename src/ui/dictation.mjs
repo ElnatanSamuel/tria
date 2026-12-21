@@ -1,3 +1,4 @@
+import { recordWhisper } from "./recorder.mjs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -22,11 +23,11 @@ export function dictate(
   onFrame = () => {},
   language,
 ) {
+  if (program === binary && process.platform !== "darwin")
+    return recordWhisper(whisperConfig(language), status, onFrame);
   if (!fs.existsSync(program))
     throw Error(
-      process.platform === "darwin"
-        ? "Rebuild Tria with the Xcode Command Line Tools installed to enable dictation."
-        : "Microphone dictation requires macOS.",
+      "Rebuild Tria with the Xcode Command Line Tools installed to enable dictation.",
     );
   const config =
     program === binary && engine !== "apple" ? whisperConfig(language) : null;

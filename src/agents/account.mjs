@@ -1,5 +1,5 @@
 import { envFor } from "./profiles.mjs";
-import { spawn } from "node:child_process";
+import { spawn } from "../core/process.mjs";
 import { createInterface } from "node:readline";
 export function account(method, signal) {
   return new Promise((resolve, reject) => {

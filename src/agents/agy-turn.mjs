@@ -1,10 +1,10 @@
-import { readCommand, scopedApproval } from "./interaction.mjs";
-import { spawn } from "node:child_process";
+import { hasBlockedPath, readCommand, scopedApproval } from "./interaction.mjs";
+import { guardedSpawn } from "./guard.mjs";
 import { createInterface } from "node:readline";
 import { envFor } from "./profiles.mjs";
 import { stopGroup } from "../core/controls.mjs";
 import { permissionKey } from "./permissions.mjs";
-import { launch, watchChanges } from "./activity.mjs";
+import { watchChanges } from "./activity.mjs";
 
 export async function permissionReply(
   params,
@@ -33,6 +33,14 @@ export async function permissionReply(
   };
   if (!once || !ask)
     return fail("No interactive approval available for " + toolLabel + ".");
+  if (
+    mode === "plan" &&
+    ["read", "search", "fetch"].includes(tool.kind) &&
+    hasBlockedPath(tool.locations, tool.rawInput)
+  )
+    return fail(
+      "Read-only step blocked excluded path in " + toolLabel + ".",
+    );
   if (mode === "plan" && !["read", "search", "fetch"].includes(tool.kind)) {
     const command =
       tool.rawInput?.CommandLine ?? tool.rawInput?.command ?? tool.title;
@@ -80,8 +88,9 @@ export async function permissionReply(
 
 // ACP selects its mode via session/set_mode after the session opens.
 // The interactive CLI's --mode flag is not accepted by agy acp.
-export function acpArgs(mode) {
+export function acpArgs(mode, leanAgy = false) {
   const args = ["acp", "--stdio"];
+  if (leanAgy) args.push("--include-default-customizations=false");
   if (mode === "full") args.push("--dangerously-skip-permissions");
   return args;
 }
@@ -100,14 +109,14 @@ export async function agyTurn({
   update,
   role,
   permissionScope,
+  leanAgy,
   cwd,
 }) {
   signal.throwIfAborted();
-  const args = acpArgs(mode);
-  const [bin, argv] = launch("agy", args, mode, process.platform, cwd);
-  const child = spawn(bin, argv, {
-    cwd: cwd || process.cwd(),
-    detached: true,
+  let windowUsage = {};
+  const args = acpArgs(mode, leanAgy);
+  const { child, cwd: guardedCwd } = guardedSpawn("agy", args, mode, {
+    cwd,
     env: envFor("agy"),
   });
   const stop = () => stopGroup(child);
@@ -208,6 +217,10 @@ export async function agyTurn({
         )
           continue;
         const u = p.update || {};
+        if (u.sessionUpdate === "usage_update") {
+          windowUsage = { context_used: u.used, context_limit: u.size };
+          continue;
+        }
         if (u.sessionUpdate === "agent_thought_chunk") {
           onThinking?.(u.summary || "");
           continue;
@@ -273,7 +286,7 @@ export async function agyTurn({
       if (expected === 1) {
         expected = 2;
         rpc(2, id ? "session/load" : "session/new", {
-          cwd: cwd || process.cwd(),
+          cwd: guardedCwd,
           mcpServers: [],
           ...(id ? { sessionId: id } : {}),
         });
@@ -304,7 +317,7 @@ export async function agyTurn({
             "Antigravity did not accept this effort. Use /effort default.",
           );
         actual = actual.replace(
-          /-(low|medium|high|xhigh|max|none)$/,
+          /-(none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/,
           "-" + effort,
         );
         start();
@@ -325,6 +338,9 @@ export async function agyTurn({
             input_tokens: r.usage.inputTokens,
             output_tokens: r.usage.outputTokens,
             total_tokens: r.usage.totalTokens,
+            cached_input_tokens:
+              r.usage.cachedReadTokens ?? r.usage.cachedInputTokens,
+            ...windowUsage,
           };
 
         return {
@@ -333,7 +349,7 @@ export async function agyTurn({
           text: answer.trim(),
           nativeId: sessionId,
           steps,
-          usage,
+          usage: usage ?? windowUsage,
         };
       }
     }

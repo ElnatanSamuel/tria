@@ -1,3 +1,5 @@
+import { tree } from "./project.mjs";
+import { promptSize, checkBudget } from "./usage.mjs";
 import { nextAction, conditionFields } from "./conditions.mjs";
 import { stageProgress } from "./progress.mjs";
 import { manualPrompt, approveEdits } from "../agents/manual.mjs";
@@ -7,7 +9,7 @@ import path from "node:path";
 import { run, installed } from "../agents/engines.mjs";
 import { discard, forAgent } from "./media.mjs";
 import { promptFor, preserveDetails } from "./prompts.mjs";
-import { tree } from "./project.mjs";
+
 import { redact } from "./tools.mjs";
 import { updateRecord, formatRecord } from "./record.mjs";
 
@@ -55,6 +57,8 @@ export async function runWorkflow({
   authorize,
   onStep,
   permissionGuard,
+  budget,
+  leanAgy = false,
 }) {
   const sent = files.map((x) => path.basename(x.f));
   const original = q,
@@ -106,7 +110,9 @@ export async function runWorkflow({
     while (true) {
       const route = ["claude", "free"].includes(a) ? claudeRoute() : "";
       if (route && authorize && !(await authorize(a, route))) return false;
-      const key = nativeKey(a, model, role, access, route, effort);
+      let key = nativeKey(a, model, role, access, route, effort);
+      if (a === "agy" && leanAgy) key += ":lean";
+      if (!(await checkBudget(session.turns, budget, ask))) return false;
       const prior =
         custom || role === "improve" ? undefined : session.native?.[key];
       const permission = effective(a, role, access);
@@ -167,37 +173,34 @@ export async function runWorkflow({
         const output = manual
           ? (text) => stream(text.split("```tria-edit")[0])
           : stream;
-        r = await execute(
-          a,
-          model,
-          manual ? prompt + manualPrompt : prompt,
-          inputs,
-          signal,
-          output,
-          role,
-          {
-            mode: manual ? "plan" : permission,
-            // Preserve native edit restrictions while routing shell requests to the user.
-            manualCommands:
-              role !== "improve" &&
-              access !== "plan" &&
-              (manual || role === "review"),
-            effort,
-            id: prior?.id,
-            ask,
-            onStep: progress.record,
-            onThinking: progress.thinking,
-            permissionScope: permissionGuard
-              ? { guard: permissionGuard, taskRules }
-              : undefined,
-          },
-        );
+        const outbound = manual ? prompt + manualPrompt : prompt;
+        let sent = outbound;
+        r = await execute(a, model, outbound, inputs, signal, output, role, {
+          leanAgy,
+          onPrompt: (value) => { sent = value; },
+          mode: manual ? "plan" : permission,
+          // Preserve native edit restrictions while routing shell requests to the user.
+          manualCommands:
+            role !== "improve" &&
+            access !== "plan" &&
+            (manual || role === "review"),
+          effort,
+          id: prior?.id,
+          ask,
+          onStep: progress.record,
+          onThinking: progress.thinking,
+          permissionScope: permissionGuard
+            ? { guard: permissionGuard, taskRules }
+            : undefined,
+        });
         signal.throwIfAborted();
         if (manual) {
           stream("");
           await approveEdits(r, ask, progress.record, signal);
         }
         if (progress.steps.length) r.steps = progress.steps;
+        r.promptSize = promptSize(q, sent, manual ? manualPrompt : "");
+        if (a === "agy") r.leanAgy = leanAgy;
         r._key = key;
         break;
       } catch (err) {

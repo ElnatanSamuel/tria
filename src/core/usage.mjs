@@ -58,34 +58,188 @@ export function formatBar(pct, width = 20) {
   return "[" + "█".repeat(filled) + "░".repeat(width - filled) + "]";
 }
 
-export function formatLimits(raw) {
-  const text = String(raw || "")
-    .replace(/\\u0009|\t/g, "\t")
-    .trim();
-  if (!text) return "No limits reported.";
-  const out = [];
-  for (const rawLine of text.split("\n")) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const cols = line.split("\t").map((c) => c.trim()).filter(Boolean);
-    if (cols.length >= 3 && /\d+%/.test(cols[2])) {
-      const pct = Number(cols[2].replace("%", ""));
-      const label = (cols[0] + " · " + cols[1].replace(/ Limit Remaining/i, ""))
-        .slice(0, 28)
-        .padEnd(28);
-      const reset = cols[3]
-        ? " · resets " + cols[3].replace("T", " ").replace(/:\d{2}Z$/, "Z")
-        : "";
-      out.push(`${label} ${formatBar(pct)} ${String(pct).padStart(3)}% left${reset}`);
-      continue;
-    }
-    const usedMatch = line.match(/(\d+(?:\.\d+)?)%\s*used/i);
-    if (usedMatch) {
-      const pct = Number(usedMatch[1]);
-      out.push(`${formatBar(pct)}  ${line}`);
-      continue;
-    }
-    out.push(line);
+const percent = value => Math.round(Math.max(0, Math.min(100, value)) * 10) / 10;
+function remaining(pct, width) {
+  return formatBar(pct, width) + " " + percent(pct) + "% left";
+}
+function windowLabel(value) {
+  if (typeof value === "number" && value > 0) {
+    if (value === 1440) return "Daily";
+    if (value === 10080) return "Weekly";
+    return value % 60 ? value + " min" : value / 60 + "h";
   }
-  return out.join("\n");
+  const label = String(value || "Window").replace(/ limit remaining/i, "").replaceAll("_", " ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+function resetLabel(value) {
+  if (!value) return "";
+  const date = new Date(typeof value === "number" ? value * 1000 : value);
+  if (!Number.isFinite(date.getTime())) return "";
+  return " · resets " + date.toLocaleString("en", {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
+}
+
+export function quotaReport(provider, data, width = 88) {
+  const groups = provider === "agy"
+    ? data?.command?.data?.groups || []
+    : Object.values(data?.rateLimitsByLimitId || {});
+  if (provider === "codex" && !groups.length && data?.rateLimits) groups.push(data.rateLimits);
+  const lines = [];
+  const barWidth = Math.max(6, Math.min(22, width - 52));
+  for (const group of groups) {
+    const rows = [];
+    const windows = provider === "agy" ? group.buckets || [] : [group.primary, group.secondary];
+    for (const w of windows) {
+      if (!w) continue;
+      const agy = provider === "agy";
+      const value = agy ? w.remaining_fraction : w.usedPercent;
+      if (!Number.isFinite(value) || value < 0 || value > (agy ? 1 : 100)) continue;
+      const pct = agy ? value * 100 : 100 - value;
+      const label = windowLabel(agy ? w.window || w.name : w.windowDurationMins);
+      rows.push(label.padEnd(9) + remaining(pct, barWidth) + resetLabel(agy ? w.reset_time : w.resetsAt));
+    }
+    if (rows.length)
+      lines.push(group.name || group.limitName || group.limitId || (provider === "agy" ? "Antigravity" : "Codex"), ...rows);
+  }
+  return lines.join("\n") || "No remaining quota reported by this provider.";
+}
+
+function capacity(label, used, limit, width) {
+  if (!Number.isFinite(used) || !Number.isFinite(limit) || limit <= 0)
+    return label + "   " + fmt(used) + " used / " + fmt(limit) + " limit";
+  const left = Math.max(0, limit - used);
+  return label.padEnd(9) + remaining(100 * left / limit, width) +
+    " · " + fmt(left) + " of " + fmt(limit) + " left" +
+    (used > limit ? " · " + fmt(used - limit) + " over" : "");
+}
+
+const valid = (...values) =>
+  values.find((n) => Number.isSafeInteger(n) && n >= 0);
+export function tokens(u = {}) {
+  u ??= {};
+  return {
+    input: valid(u.input_tokens, u.input, u.inputTokens),
+    output: valid(u.output_tokens, u.output, u.outputTokens),
+    cache: valid(
+      u.cached_input_tokens,
+      u.cache_read_input_tokens,
+      u.cache_read_tokens,
+      u.cachedReadTokens,
+      u.cachedInputTokens,
+      u.cached,
+    ),
+    total: valid(u.total_tokens, u.total, u.totalTokens),
+  };
+}
+export function totals(turns) {
+  const sum = {};
+  for (const t of turns)
+    for (const [k, n] of Object.entries(tokens(t.usage))) {
+      if (n !== undefined) sum[k] = (sum[k] || 0) + n;
+    }
+  return sum;
+}
+const fmt = (n) => (n === undefined ? "—" : n.toLocaleString("en"));
+const short = new Intl.NumberFormat("en", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+export function tokenLine(stats, compact = false) {
+  const f = (n) => (compact && n !== undefined ? short.format(n) : fmt(n));
+  return (
+    "In " +
+    f(stats.input) +
+    " · Out " +
+    f(stats.output) +
+    " · Cache " +
+    f(stats.cache)
+  );
+}
+export function usageReport(session, sessions, budget, lean, width = 88) {
+  const turns = session.turns;
+  const last = turns.at(-1);
+  const row = (t) => {
+    const v = tokens(t.usage),
+      p = t.promptSize;
+    return [
+      t.a + " · " + (t.workflowStep || t.role),
+      tokenLine(v) + " · Provider total " + fmt(v.total),
+      p
+        ? "Prompt " +
+          fmt(p.request) +
+          " B task + " +
+          fmt(p.added) +
+          " B Tria" +
+          (p.manual ? " (includes " + fmt(p.manual) + " B Manual)" : "")
+        : "Prompt size unavailable",
+      t.a === "agy"
+        ? "Agy defaults · " +
+          (t.leanAgy === true
+            ? "disabled"
+            : t.leanAgy === false
+              ? "enabled"
+              : "unknown")
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  };
+  const scope = (list) => {
+    const sum = totals(list);
+    return tokenLine(sum) + " · Provider totals " + fmt(sum.total);
+  };
+  const barWidth = Math.max(6, Math.min(22, width - 52));
+  const used = spent(turns);
+  return [
+    "Session · " + turns.length + " completed requests",
+    scope(turns),
+    budget
+      ? capacity("Budget", used, budget, barWidth) + " · input + output"
+      : "Budget   Off · /budget 100000",
+    last?.usage?.context_limit || last?.usage?.context_used != null
+      ? capacity("Context", last.usage.context_used, last.usage.context_limit, barWidth)
+      : "Context  Window unreported",
+    "",
+    "Project · all saved chats",
+    scope(sessions.flatMap((s) => s.turns)),
+    usageLine(sessions) + " (provider totals, falling back to input + output)",
+    "",
+    "— = unreported. Sums include only reported fields. Cache may overlap input.",
+    "Provider totals can differ from input + output. These are not billing figures.",
+    "Prompt sizes use UTF-8 bytes, excluding media and provider-internal context.",
+    "Agy defaults · " +
+      (lean ? "disabled" : "enabled") +
+      " · /agy-context · /usage limits",
+    ...turns
+      .slice()
+      .reverse()
+      .map((t, i) => "\n#" + (turns.length - i) + " · " + row(t)),
+  ].join("\n");
+}
+export function spent(turns) {
+  return turns.reduce((s, t) => {
+    const v = tokens(t.usage);
+    return s + (v.input ?? 0) + (v.output ?? 0);
+  }, 0);
+}
+export async function checkBudget(turns, budget, ask) {
+  if (!budget || spent(turns) < budget * 0.8) return true;
+  const used = spent(turns);
+  return (
+    (await ask({
+      title: "Session budget · " + fmt(used) + " / " + fmt(budget) + " tokens",
+      details:
+        "Based on reported input + output. One request or parallel batch may exceed this warning threshold.",
+      items: ["Stop", "Continue once"],
+    })) === 1
+  );
+}
+export function promptSize(task, text, manual = "") {
+  const request = Buffer.byteLength(task);
+  return {
+    request,
+    added: Buffer.byteLength(text) - request,
+    manual: Buffer.byteLength(manual),
+  };
 }

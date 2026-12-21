@@ -1,6 +1,8 @@
+import { quotaReport } from "../core/usage.mjs";
 import { codexModels, agyModels } from "./effort.mjs";
 import { agyTurn } from "./agy-turn.mjs";
-import { launch, watchChanges } from "./activity.mjs";
+import {guardedSpawn} from "./guard.mjs";
+import { watchChanges } from "./activity.mjs";
 import { stopGroup } from "../core/controls.mjs";
 import { codexTurn } from "./codex-turn.mjs";
 import { cliFlags, claudeControl } from "./interaction.mjs";
@@ -10,8 +12,7 @@ import { envFor, root as claudeHome } from "./profiles.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawn, execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { execTool } from "../core/process.mjs";
 import { createInterface } from "node:readline";
 import { account } from "./account.mjs";
 export const agents = ["codex", "claude", "gemini", "agy", "free"];
@@ -24,7 +25,7 @@ export function refreshProviders() {
 refreshProviders();
 export const exec = async (a, args, raw = false, signal, cwd) => {
   const output = (
-    await promisify(execFile)(a, args, {
+    await execTool(a, args, {
       ...(cwd ? { cwd } : {}),
       signal,
       env: envFor(a),
@@ -34,41 +35,17 @@ export const exec = async (a, args, raw = false, signal, cwd) => {
   ).stdout;
   return raw ? output : output.trim();
 };
-export async function limits(a, signal) {
-  if (a === "free")
-    return "Quota varies by upstream. See the Custom Gateway dashboard.";
-  if (a === "agy")
-    return (await exec(a, ["-p", "/usage"], false, signal)) || "No report";
-  if (a !== "codex")
-    return (
-      "Account quota unavailable via this adapter. See native " +
-      (a === "claude" ? "/usage or your model provider." : "/stats.")
-    );
-  const r = await account("account/rateLimits/read", signal);
-  const groups = Object.values(r.rateLimitsByLimitId || {});
-  if (!groups.length && r.rateLimits) groups.push(r.rateLimits);
-  return (
-    groups
-      .flatMap((g) =>
-        [g.primary, g.secondary]
-          .filter((w) => w && Number.isFinite(w.usedPercent))
-          .map(
-            (w) =>
-              (g.limitName || g.limitId || "Codex") +
-              " · " +
-              (w.windowDurationMins
-                ? w.windowDurationMins / 60 + "h"
-                : "window") +
-              " · " +
-              w.usedPercent +
-              "% used" +
-              (w.resetsAt
-                ? " · resets " + new Date(w.resetsAt * 1000).toLocaleString()
-                : ""),
-          ),
-      )
-      .join("\n") || "No quota windows reported"
-  );
+export async function limits(a, signal, width) {
+  if (a === "free") return "Check the Custom Gateway dashboard for quota.";
+  if (a === "agy") {
+    const data = JSON.parse(await exec(a, ["usage", "--json"], false, signal));
+    return quotaReport(a, data, width);
+  }
+  if (a === "codex")
+    return quotaReport(a, await account("account/rateLimits/read", signal), width);
+  return a === "claude"
+    ? "Check /usage in Claude Code for account limits."
+    : "Check /stats in Gemini CLI for account limits.";
 }
 export async function models(a) {
   if (a === "codex") return (await codexModels()).map((x) => x.model);
@@ -165,7 +142,7 @@ export function request(a, model, text, files) {
     );
   if (google && files.length) {
     const paths = files.map((x) => path.relative(process.cwd(), x.f));
-    if (paths.some((x) => x.startsWith("../")))
+    if (paths.some((x) => path.isAbsolute(x) || x.startsWith(".."+path.sep)))
       throw Error(
         "Put Google attachments inside this project so read_file can access them.",
       );
@@ -321,6 +298,10 @@ export function run(
   if (options && a === "codex")
     return codexTurn({ model, prompt, files, signal, update, ...options });
   const [args, input] = request(a, model, prompt, files);
+  if (options?.onPrompt && (a === "agy" || a === "gemini")) {
+    const actual = a === "agy" ? JSON.parse(input).message.content : args.at(-1) + input;
+    options.onPrompt(actual);
+  }
   if (a === "agy" && options?.ask)
     return agyTurn({
       model,
@@ -341,22 +322,11 @@ export function run(
   }
 
   return new Promise((resolve, reject) => {
-    const [bin, argv] = launch(
-      a === "free" ? "claude" : a,
-      args,
-      options?.mode,
-      process.platform,
-      options?.cwd,
-    );
+    const {child:p}=guardedSpawn(a==="free"?"claude":a,args,options?.mode,{cwd:options?.cwd,env:envFor(a)});
     const finishChanges =
       options?.onStep && options.mode !== "plan"
         ? watchChanges((step) => recordStep(step), { cwd: options?.cwd })
         : undefined;
-    const p = spawn(bin, argv, {
-      cwd: options?.cwd || process.cwd(),
-      detached: true,
-      env: envFor(a),
-    });
     let text = "",
       activity = "",
       err = "",

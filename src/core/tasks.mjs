@@ -1,6 +1,7 @@
 // Only commands whose handlers do not replace the active session or turn.
 const immediate = new Set([
   "/tools",
+  "/fonts",
   "/settings",
   "/copy",
   "/mouse",

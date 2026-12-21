@@ -1,3 +1,4 @@
+import {openEditor} from "./links.mjs";
 import { selectEffort } from "./effort.mjs";
 import { effortLabel, savedEffort } from "../agents/effort.mjs";
 import fs from "node:fs";
@@ -13,7 +14,7 @@ export function createMenus({ agent, ask, pick, add, work, set, save, db }) {
       (a) => a !== "free" || gatewayConfigured(),
     );
     if (!available.length) return add("Setup", "Install a CLI first.");
-    pick(role + "   /   Choose agent", available, async (a) => {
+    pick(role + "   /   Choose CLI", available, async (a) => {
       work("Loading " + a);
       let ids = [];
       try {
@@ -83,10 +84,10 @@ export function createMenus({ agent, ask, pick, add, work, set, save, db }) {
       : roles.slice(0, 3).map(title).concat(["Run /workflow <task>…"]);
     pick(
       opt
-        ? "PROMPT IMPROVEMENT  /  " +
+        ? "Prompt improvement · experimental · " +
             (db.improve || "off") +
             "  ·  one extra call"
-        : "WORKFLOW  /  Choose agent and model per stage",
+        : "Workflow · CLI and model per step",
       rows,
       (_, i) => {
         if (opt && i === 0) return configure("improve");
@@ -117,6 +118,7 @@ export function createMenus({ agent, ask, pick, add, work, set, save, db }) {
             }
             const text = readDoc(f);
             if (!n) return add(f, text || "(empty)", true);
+            if (process.platform === "win32")return openEditor(f).catch(e=>add("Rules",e.message));
             if (process.platform === "darwin")
               execFileSync("open", ["-t", path.resolve(f)]);
             else

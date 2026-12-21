@@ -1,25 +1,44 @@
+import {createTwoFilesPatch} from "diff";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFile, spawnSync } from "node:child_process";
 import { policy } from "../core/project.mjs";
 
-export function agyLaunch(args, mode, platform = process.platform) {
-  return launch("agy", args, mode, platform);
-}
 export function launch(bin, args, mode, platform = process.platform, cwd) {
   if (mode !== "plan" || platform !== "darwin") return [bin, args];
   // Keep the agent and its local server inside the same write restriction.
   const root = fs.realpathSync(cwd || ".");
   const home = os.homedir();
+  const tmp = os.tmpdir();
+  const realTmp = fs.existsSync(tmp) ? fs.realpathSync(tmp) : tmp;
+  const realHome = fs.existsSync(home) ? fs.realpathSync(home) : home;
+  const isAncestor = (parent, child) => {
+    const rel = path.relative(parent, child);
+    return !rel || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  };
+  const allowWrite = [...new Set([tmp, realTmp])]
+    .map((p) => `(subpath ${JSON.stringify(p)})`)
+    .concat([`(literal "/dev/null")`]);
   const secrets = [
     path.join(home, ".ssh"),
     path.join(home, ".aws"),
     path.join(home, ".gnupg"),
     path.join(home, ".tria-cli"),
   ].map((p) => `(subpath ${JSON.stringify(p)})`);
-  const deny = [`(subpath ${JSON.stringify(root)})`, ...secrets];
-  const profile = `(version 1)(allow default)(deny file-write* ${deny.join(" ")})(deny file-read* ${secrets.join(" ")})`;
+  const rootEsc = root.replace(/[.*+?^${}()|[\]\\"]/g, "\\$&");
+  const projectSecrets = [
+    `(regex #"^${rootEsc}/(.*/)?\\.env(\\.[^/]+)?$")`,
+    `(regex #"^${rootEsc}/.*\\.(key|pem)$")`,
+  ];
+  const deny = [
+    `(subpath ${JSON.stringify(root)})`,
+    ...(isAncestor(realHome, realTmp)
+      ? []
+      : [...new Set([home, realHome])].map((p) => `(subpath ${JSON.stringify(p)})`)),
+    ...secrets,
+  ];
+  const profile = `(version 1)(allow default)(deny file-write*)(allow file-write* ${allowWrite.join(" ")})(deny file-write* ${deny.join(" ")})(deny file-read* ${[...secrets, ...projectSecrets].join(" ")})`;
   return [
     "/usr/bin/sandbox-exec",
     [
@@ -164,7 +183,10 @@ export function watchChanges(report, { snapshot = false, cwd } = {}) {
         });
         continue;
       }
-      if (async) {
+      if(process.platform==="win32"){
+        const patch=createTwoFilesPatch(file,file,before.toString(),after.toString(),"","",{context:0,timeout:500});
+        if(patch)report({title:"File changed",detail:file,lines:preview(patch)});
+      } else if (async) {
         const child = execFile(
           "diff",
           ["-U0", "-", "./" + file],

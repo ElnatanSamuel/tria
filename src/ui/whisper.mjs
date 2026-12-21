@@ -1,3 +1,4 @@
+import {resolveTool} from "../core/process.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,6 +24,7 @@ export function whisperConfig(
           : multilingual);
   const cli = [
     process.env.TRIA_WHISPER_CLI,
+    resolveTool("whisper-cli")?.[0],
     "/opt/homebrew/bin/whisper-cli",
     "/usr/local/bin/whisper-cli",
     path.join(
@@ -39,6 +41,7 @@ export function whisperConfig(
 }
 
 export async function transcribeWav(config, wav, signal, previewSeconds) {
+  if(signal?.aborted) throw new DOMException("Transcription cancelled","AbortError");
   const { stdout } = await promisify(execFile)(
     config.cli,
     [

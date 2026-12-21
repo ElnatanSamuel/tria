@@ -1,3 +1,4 @@
+import {desktopPaste} from "./desktop.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,10 +23,15 @@ export function receive(file) {
   return item;
 }
 export function paste(allowText = false) {
-  if (process.platform !== "darwin")
-    throw Error("Use /attach followed by an image or audio path.");
+
   spool ||= fs.mkdtempSync(path.join(os.tmpdir(), "tria-paste-"));
   const file = path.join(spool, "clipboard-" + Date.now() + ".png");
+  if(process.platform!=="darwin"){
+    const data=desktopPaste(allowText);
+    if(typeof data==="string")return data;
+    fs.writeFileSync(file,data,{mode:0o600,flag:"wx"});
+    try{return receive(file)}catch(e){fs.rmSync(file,{force:true});throw e}
+  }
   const script = `ObjC.import('AppKit')
  function run(args){
  const pb=$.NSPasteboard.generalPasteboard
@@ -69,6 +75,9 @@ export function forAgent(a, files) {
     if (!owned.has(x.f)) return x;
     const dir = path.resolve(".tria", "tmp");
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const expected = path.join(fs.realpathSync("."), ".tria", "tmp");
+    if (fs.realpathSync(dir) !== expected)
+      throw Error("Refusing to stage media through a symlinked .tria/tmp directory.");
     const ext = path.extname(x.f) || ".png";
     const f = path.join(dir, "tria-paste-" + crypto.randomUUID() + ext);
     fs.copyFileSync(x.f, f, fs.constants.COPYFILE_EXCL);

@@ -14,5 +14,6 @@ for (const name of Object.keys(process.env)) {
     delete process.env[name];
 }
 process.env.HOME = home;
+if(process.platform==="win32")process.env.USERPROFILE=home;
 process.env.XDG_CONFIG_HOME = path.join(home, ".config");
 process.chdir(home);

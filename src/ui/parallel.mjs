@@ -6,13 +6,21 @@ import { schedule } from "../core/parallel.mjs";
 export function taskPaths(task, paths) {
   const tokens = paths
     ? paths.split(",")
-    : task.match(/[\w./-]+/g)?.filter((t) => /\w\.\w|\w\//.test(t)) || [];
+    : task
+        .replaceAll("\\", "/")
+        .match(/[\w./-]+/g)
+        ?.filter((t) => /\w\.\w|\w\//.test(t)) || [];
   return [
     ...new Set(
       tokens
         .filter((t) => t.trim())
         .map((t) =>
           path.normalize(t.trim().replace(/(\w)\.$/, "$1")).replace(/\/$/, ""),
+        )
+        .map((t) =>
+          process.platform === "win32"
+            ? t.replaceAll("\\", "/").toLowerCase()
+            : t,
         )
         .filter((t) => t && !path.isAbsolute(t) && !t.startsWith("..")),
     ),
@@ -28,7 +36,7 @@ export async function parallelMenu({
   specialists,
   skills,
 }) {
-  if (!available.length) throw Error("Install a local harness first.");
+  if (!available.length) throw Error("Install a coding CLI first.");
   const choose = (title, items, details) => ask({ title, items, details });
   const text = (title, details) => ask({ title, details, free: true });
   const route = routePicker(db, ask, work, available);
@@ -123,7 +131,7 @@ export async function parallelMenu({
             " / " +
             (profile.model || "default") +
             (profile.effort ? " · " + profile.effort : ""),
-          "Choose harness and model",
+          "Choose CLI and model",
         ])) === 0
           ? profile
           : await route("Task " + (index + 1));
@@ -147,7 +155,7 @@ export async function parallelMenu({
     const edit = await choose(
       "Task " + (index + 1),
       [
-        "Change harness, model and effort",
+        "Change CLI, model and effort",
         "Set files or folders",
         "Set workload · heavier runs first",
         "Replace task text",
