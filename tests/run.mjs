@@ -14,6 +14,7 @@ process.stdout.write(result.stdout);
 process.stderr.write(result.stderr);
 const required = [
   "OS guard blocks create",
+  "Workflow and Parallel enforce",
   "Manual gates every edit",
   "Plan rejects edits",
   "Plan and workflow reviews",

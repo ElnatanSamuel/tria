@@ -182,7 +182,7 @@ if(x.type==='control_response'&&x.response.response.updatedInput.answers['Name?'
     }
   } finally {
     process.env.PATH = old;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 test("MCP forms require explicit submission and decline secrets", async () => {
@@ -295,7 +295,7 @@ setTimeout(()=>console.log(JSON.stringify({event:"result",result:{response:"OK"}
     assert.equal(events[4], "done");
   } finally {
     process.env.PATH = old;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 test("Antigravity macOS plan keeps the server under the project write guard", async () => {
@@ -447,7 +447,7 @@ if(${a === "codex"}){
     process.env.PATH = old;
     if (gateway === undefined) delete process.env.ANTHROPIC_BASE_URL;
     else process.env.ANTHROPIC_BASE_URL = gateway;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -1131,7 +1131,7 @@ test("Claude workflow events show nested file reads once and keep the final answ
     assert.doesNotMatch(JSON.stringify(shown), /not part of the answer/);
   } finally {
     process.env.PATH = old;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -1326,7 +1326,7 @@ test("workflows migrate across project folders without sharing chat or losing co
     );
     assert.equal(workflowStore(dir, project("a")).flows.review, undefined);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -1447,7 +1447,7 @@ test("Whisper passes paths as separate arguments and normalizes the transcript",
       { name: "AbortError" },
     );
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -1558,7 +1558,7 @@ test("Apple inline transcription delivers levels, drafts and the final text sepa
       { partial: "A test" },
     ]);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -1671,7 +1671,7 @@ for (const [language, first, second] of [
         assert.deepEqual(sizes, [320000, 328000, 75200, 75200]);
       } finally {
         await live.stop();
-        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
       }
     },
   );
@@ -1729,7 +1729,7 @@ test("saved project permissions survive reopening without restoring Full Access"
     }
   } finally {
     process.chdir(cwd);
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 

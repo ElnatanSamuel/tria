@@ -2489,7 +2489,7 @@ else {
           db.lastAgent = a;
           save();
           activated = a;
-        } else openGoogle(pending);
+        } else await openGoogle(pending);
       } catch (e) {
         console.error(e.message);
       }

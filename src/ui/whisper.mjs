@@ -41,6 +41,7 @@ export function whisperConfig(
 }
 
 export async function transcribeWav(config, wav, signal, previewSeconds) {
+  if(signal?.aborted) throw new DOMException("Transcription cancelled","AbortError");
   const { stdout } = await promisify(execFile)(
     config.cli,
     [

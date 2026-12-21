@@ -383,7 +383,85 @@ test("Manual validates native paths and blocks linked directories before approva
   );
 });
 
-test("OS guard blocks create, overwrite, rename, delete and nested process writes",async()=>{
-  const {probeGuard}=await import("../src/agents/guard.mjs");
-  assert.match(await probeGuard(),/child writes blocked/);
+test("OS guard blocks create, overwrite, rename, delete and nested process writes", async () => {
+  const { probeGuard } = await import("../src/agents/guard.mjs");
+  assert.match(await probeGuard(), /child writes blocked/);
+});
+
+test("Workflow and Parallel enforce read-only access against a writing CLI", async () => {
+  const { runWorkflow } = await import("../src/core/workflow.mjs");
+  const base = process.cwd(),
+    old = process.env.PATH;
+  const dir = path.resolve("guard-provider"),
+    cwd = path.resolve("guard-project");
+  const pkg = path.join(dir, "node_modules", "@anthropic-ai", "claude-code");
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.mkdirSync(cwd);
+  const script = `#!/usr/bin/env node
+const fs=require("node:fs");
+require("node:readline").createInterface({input:process.stdin}).on("line",()=>{
+ if(fs.readFileSync("subject.txt","utf8")!=="original")process.exit(2);
+ try{fs.writeFileSync("subject.txt","changed");process.exit(3)}
+ catch(e){if(!["EPERM","EROFS","EACCES"].includes(e.code))throw e}
+ console.log(JSON.stringify({type:"result",result:"blocked"}));
+});`;
+  fs.writeFileSync(path.join(dir, "claude"), script, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, "claude.cmd"), "exit 1");
+  fs.writeFileSync(
+    path.join(pkg, "package.json"),
+    JSON.stringify({ bin: { claude: "cli.cjs" } }),
+  );
+  fs.writeFileSync(path.join(pkg, "cli.cjs"), script);
+  try {
+    process.chdir(cwd);
+    process.env.PATH = dir + path.delimiter + old;
+    fs.writeFileSync("subject.txt", "original");
+    const git = (...args) => execFileSync("git", args);
+    git("init", "-q");
+    git("add", "subject.txt");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.org",
+      "commit",
+      "-qm",
+      "test",
+    );
+    const noop = () => {},
+      signal = AbortSignal.timeout(30000);
+    const turns = [];
+    await runWorkflow({
+      q: "inspect",
+      files: [],
+      session: { turns: [], notes: "" },
+      steps: [
+        {
+          a: "claude",
+          role: "review",
+          custom: { instruction: "inspect", label: "review" },
+        },
+      ],
+      access: "auto",
+      signal,
+      guard: { custom: "" },
+      work: noop,
+      stream: noop,
+      onTurn: (t) => turns.push(t),
+    });
+    assert.equal(turns[0].text, "blocked");
+    const result = await runParallel({
+      agents: ["claude"],
+      task: "inspect",
+      access: "plan",
+      cwd,
+      signal,
+    });
+    assert.deepEqual(result.failed, []);
+    assert.equal(result.ok[0].res.text, "blocked");
+    assert.equal(fs.readFileSync("subject.txt", "utf8"), "original");
+  } finally {
+    process.chdir(base);
+    process.env.PATH = old;
+  }
 });

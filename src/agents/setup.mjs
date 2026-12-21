@@ -1,3 +1,4 @@
+import { guardedSpawn } from "./guard.mjs";
 import { spawnSync, resolveTool } from "../core/process.mjs";
 import { gatewayConfigured, envFor } from "./profiles.mjs";
 const login = {
@@ -28,9 +29,24 @@ export function hasRtk() {
 }
 
 // Hand terminal ownership to Google for prompts that its JSON stream cannot answer.
-export function openGoogle({ agent, model, flags }) {
+export async function openGoogle({ agent, model, flags }) {
   if (!["gemini", "agy"].includes(agent))
     throw Error("Unsupported native handoff");
+  if (flags.includes("plan")) {
+    const { child } = guardedSpawn(
+      agent,
+      [...flags, ...(model ? ["--model", model] : [])],
+      "plan",
+      { stdio: "inherit", env: envFor(agent) },
+    );
+    const code = await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    if (code !== 0)
+      throw Error("Restricted native session failed. Check /doctor.");
+    return;
+  }
   const result = spawnSync(
     agent,
     [...flags, ...(model ? ["--model", model] : [])],

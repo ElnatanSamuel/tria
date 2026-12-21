@@ -40,7 +40,18 @@ On Windows you can launch immediately from PowerShell with `& "$env:LOCALAPPDATA
 
 The installer builds a staged copy and tests it before switching the launcher. It installs [Noto Serif Ethiopic](src/fonts/OFL.txt) for your account and adds fallback fonts to existing VS Code user settings unless `TRIA_FONTS=0` is set. The original `sh install.sh` command still works on macOS and Linux.
 
-**Verification status** — GitHub Actions runs the shared tests and installer checks on native macOS, Ubuntu and Windows runners. Windows skips Unix executable fixtures. [Run the checks from a Mac](docs/testing.md). Provider availability, tool restrictions and microphone access vary by OS. The extra macOS project write guard does not run on Linux or Windows.
+**Verification status** — GitHub Actions runs the shared tests and installer checks on native macOS, Ubuntu and Windows runners. Skipped tests fail CI. [Run the checks from a Mac](docs/testing.md). Provider availability, tool restrictions and microphone access vary by OS. Run `/doctor` for a disposable filesystem probe.
+
+### Read-only requirements
+
+Plan, Manual inspection and read-only workflow or Parallel steps use the following protections. A failed restricted launch stops the request. Tria applies approved Manual edits separately.
+
+- **macOS** uses sandbox-exec to block project writes.
+- **Linux** requires a C compiler, Linux development headers and enabled Landlock ABI 3 or later. The restricted process can write to private temporary storage and /dev/null. Landlock does not cover all metadata or network operations.
+- **Windows** requires the .NET Framework 4 compiler and AppContainer support. The restricted CLI receives a temporary filtered project copy without Git metadata, linked files or installed dependencies. Large copies can take time. Host login state, local servers and provider dependencies may be inaccessible.
+- **Codex** uses its own sandbox. Tria requires a read-only confirmation before sending a restricted prompt.
+
+The probe checks filesystem operations by a local process and its child. External services, other running processes and explicit approvals can have additional side effects. Test provider compatibility in a disposable checkout.
 
 <details>
 <summary>Use the shorter <code>tria</code> command</summary>

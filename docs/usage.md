@@ -10,7 +10,7 @@ Start in a trusted project with `tria`. Run `/agent`, then `/mode`. New projects
 | Auto | Workspace write with auto_review | auto, if eligible | Unavailable | auto |
 | Full access | No sandbox, never ask | bypassPermissions | yolo | skip permissions |
 
-Provider policies, installed versions, CLI settings and trusted tools still apply. An unsupported configuration can fail. No retry under weaker permissions. Full access removes safeguards for one submitted task, including its coding stage, after explicit confirmation. Use only in a disposable isolated environment. In Manual mode Tria asks the provider to inspect in Plan mode and propose exact text replacements, groups of replacements, new files, renames or deletions. Each proposed operation requires confirmation. A group of related replacements for one file is reviewed together. Tria shows each proposed change and asks before writing. Unsupported proposals are skipped. Use Accept edits for direct tool-driven implementation. Plan, review and rewrite roles use restricted modes. macOS also blocks local project writes by the restricted CLI process.
+Provider policies, installed versions, CLI settings and trusted tools still apply. An unsupported configuration can fail. No retry under weaker permissions. Full access removes safeguards for one submitted task, including its coding stage, after explicit confirmation. Use only in a disposable isolated environment. In Manual mode Tria asks the provider to inspect in Plan mode and propose exact text replacements, groups of replacements, new files, renames or deletions. Each proposed operation requires confirmation. A group of related replacements for one file is reviewed together. Tria shows each proposed change and asks before writing. Unsupported proposals are skipped. Use Accept edits for direct tool-driven implementation. Plan, review and rewrite roles use restricted modes. See [read-only requirements](../README.md#read-only-requirements) for platform restrictions.
 
 Choose a stage in `/workflow`, then choose its agent and model. You can reuse an agent with a different model for every stage.
 
@@ -100,7 +100,7 @@ Approving a simple grep search for a task covers other grep searches during that
 
 Ctrl+Y copies the last completed answer. `/copy` offers the last question, last answer or entire saved conversation. The direct commands are `/copy question`, `/copy answer`, and `/copy all`. Linux needs wl-copy, xclip or xsel for these shortcuts.
 
-Agent and model choices persist per project. The Custom Gateway still requires explicit selection. Antigravity requires an install with `agy acp`. Commands that need permission show Deny and Allow once. Tria retains the project write guard for Manual and Plan on macOS.
+Agent and model choices persist per project. The Custom Gateway still requires explicit selection. Antigravity requires an install with `agy acp`. Commands that need permission show Deny and Allow once. Run /doctor to test local read-only enforcement.
 
 ### Reasoning effort
 

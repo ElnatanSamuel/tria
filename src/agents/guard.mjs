@@ -72,9 +72,9 @@ export function guardedSpawn(
   bin,
   args,
   mode,
-  { cwd = process.cwd(), env = process.env } = {},
+  { cwd = process.cwd(), env = process.env, stdio = "pipe" } = {},
 ) {
-  const options = { cwd, env, detached: true };
+  const options = { cwd, env, stdio, detached: stdio !== "inherit" };
   if (mode !== "plan" || platform === "darwin") {
     const [program, argv] = launch(bin, args, mode, platform, cwd);
     return { child: spawn(program, argv, options), cwd };
