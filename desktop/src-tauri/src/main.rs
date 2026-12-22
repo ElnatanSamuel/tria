@@ -20,12 +20,16 @@ fn stop(engine: &Engine) {
 }
 
 #[tauri::command]
-async fn open_project(app: AppHandle, engine: State<'_, Engine>, target: String, events: Channel<Value>) -> Result<bool,String> {
+async fn open_project(app: AppHandle, engine: State<'_, Engine>, target: String, path: Option<String>, events: Channel<Value>) -> Result<bool,String> {
     let demo = target == "demo";
     let dir = if demo {std::env::temp_dir()} else if target == "chat" {
         let chat = app.path().app_data_dir().map_err(|e|e.to_string())?.join("Local chats");
         std::fs::create_dir_all(&chat).map_err(|e|e.to_string())?;
         chat
+    } else if target == "path" {
+        let p = std::path::PathBuf::from(path.ok_or("Missing project path")?);
+        if !p.is_dir() {return Err("Project folder not found".into());}
+        p
     } else if target == "folder" {
         let Some(folder) = app.dialog().file().blocking_pick_folder() else {return Ok(false)};
         folder.into_path().map_err(|e|e.to_string())?
@@ -33,7 +37,7 @@ async fn open_project(app: AppHandle, engine: State<'_, Engine>, target: String,
     let resources = app.path().resource_dir().map_err(|e|e.to_string())?;
     let runtime = std::env::current_exe().map_err(|e|e.to_string())?.with_file_name(if cfg!(windows) {"tria-node.exe"} else {"tria-node"});
     let mut command = Command::new(runtime);
-    command.arg(resources.join("resources/engine/worker/main.mjs")).current_dir(dir)
+    command.arg(resources.join("resources/engine/worker/main.mjs")).current_dir(&dir)
         .env_remove("NODE_OPTIONS").env_remove("NODE_PATH")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
     if demo {command.arg("--demo");} else if target=="chat" {command.args(["--desktop-worker","--local-chat"]);}
@@ -44,6 +48,10 @@ async fn open_project(app: AppHandle, engine: State<'_, Engine>, target: String,
     }
     stop(&engine);
     let mut child=command.spawn().map_err(|e|format!("Cannot start Tria engine: {e}"))?;
+    if !demo && target != "chat" {
+        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let _ = events.send(json!({"type":"projectPath","path":dir.to_string_lossy().into_owned(),"name":name}));
+    }
     let stdout=child.stdout.take().unwrap();
     *engine.0.lock().unwrap()=Some(child);
     std::thread::spawn(move || {
@@ -72,11 +80,45 @@ fn request(engine: State<Engine>, message: Value) -> Result<(),String>{
     writeln!(input,"{message}").map_err(|e|e.to_string())
 }
 
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    let target = std::path::PathBuf::from(&path);
+    if !target.exists() {
+        return Err("Folder not found".into());
+    }
+    #[cfg(target_os = "macos")]
+    let status = Command::new("open").arg("-R").arg(&target).status();
+    #[cfg(target_os = "windows")]
+    let status = Command::new("explorer").arg(&target).status();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let status = Command::new("xdg-open").arg(&target).status();
+    status.map_err(|e| e.to_string()).and_then(|s| {
+        if s.success() { Ok(()) } else { Err("Could not open folder".into()) }
+    })
+}
+
+#[tauri::command]
+fn load_sidebar(app: AppHandle) -> Result<Value, String> {
+    let file = app.path().app_data_dir().map_err(|e| e.to_string())?.join("sidebar.json");
+    match std::fs::read_to_string(file) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|e| e.to_string()),
+        Err(_) => Ok(json!({})),
+    }
+}
+
+#[tauri::command]
+fn save_sidebar(app: AppHandle, data: Value) -> Result<(), String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("sidebar.json"), serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
+}
+
 fn main(){
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Engine::default())
-        .invoke_handler(tauri::generate_handler![open_project,request,choose_attachments])
+        .invoke_handler(tauri::generate_handler![open_project,request,choose_attachments,reveal_path,load_sidebar,save_sidebar])
         .build(tauri::generate_context!()).expect("Tria Desktop initialization failed")
         .run(|app,event| if matches!(event,tauri::RunEvent::Exit){stop(&app.state::<Engine>())});
 }

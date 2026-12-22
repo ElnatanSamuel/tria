@@ -27,54 +27,61 @@ export function QuestionBox({
       (x) => !q.searchable || x.name.toLowerCase().includes(text.toLowerCase()),
     );
   const box = useRef<HTMLDialogElement>(null);
+  const dock = useRef<HTMLDivElement>(null);
+  const inline = !q.searchable;
   useEffect(() => {
+    if (inline) {
+      dock.current?.querySelector<HTMLElement>("input,textarea,strong")?.focus();
+      return;
+    }
     const el = box.current!;
     el.showModal();
     el.querySelector<HTMLElement>("input,textarea,strong")?.focus();
     return () => el.close();
-  }, []);
+  }, [inline]);
   useEffect(() => {
-    box.current
+    (inline ? dock.current : box.current)
       ?.querySelector(".selected")
       ?.scrollIntoView({ block: "nearest" });
-  }, [index]);
+  }, [index, inline]);
   function submit() {
     if (q.free) {
       if (text.trim()) answer(text);
     } else if (choices[index]) answer(choices[index].i);
   }
-  return (
-    <dialog
-      ref={box}
-      onCancel={(e) => {
-        e.preventDefault();
-        answer(null);
-      }}
-      onKeyDown={(e) => {
-        if (
-          !q.free &&
-          choices.length &&
-          ["ArrowUp", "ArrowDown"].includes(e.key)
-        ) {
-          e.preventDefault();
-          if (e.target instanceof HTMLButtonElement)
-            box.current?.querySelector<HTMLElement>("strong")?.focus();
-          select(
-            (index + (e.key === "ArrowDown" ? 1 : -1) + choices.length) %
-              choices.length,
-          );
-        }
-        if (
-          e.key === "Enter" &&
-          !e.shiftKey &&
-          !e.nativeEvent.isComposing &&
-          !(e.target instanceof HTMLButtonElement)
-        ) {
-          e.preventDefault();
-          submit();
-        }
-      }}
-    >
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      answer(null);
+      return;
+    }
+    if (
+      !q.free &&
+      choices.length &&
+      ["ArrowUp", "ArrowDown"].includes(e.key)
+    ) {
+      e.preventDefault();
+      if (e.target instanceof HTMLButtonElement)
+        (inline ? dock.current : box.current)
+          ?.querySelector<HTMLElement>("strong")
+          ?.focus();
+      select(
+        (index + (e.key === "ArrowDown" ? 1 : -1) + choices.length) %
+          choices.length,
+      );
+    }
+    if (
+      e.key === "Enter" &&
+      !e.shiftKey &&
+      !e.nativeEvent.isComposing &&
+      !(e.target instanceof HTMLButtonElement)
+    ) {
+      e.preventDefault();
+      submit();
+    }
+  };
+  const body = (
+    <>
       <header>
         <strong tabIndex={-1}>
           {q.title === "More tools" ? "Settings & tools" : q.title}
@@ -139,6 +146,31 @@ export function QuestionBox({
           </div>
         </>
       )}
+    </>
+  );
+  if (inline) {
+    return (
+      <div
+        ref={dock}
+        className="question-dock"
+        role="region"
+        aria-label={q.title}
+        onKeyDown={onKeyDown}
+      >
+        {body}
+      </div>
+    );
+  }
+  return (
+    <dialog
+      ref={box}
+      onCancel={(e) => {
+        e.preventDefault();
+        answer(null);
+      }}
+      onKeyDown={onKeyDown}
+    >
+      {body}
     </dialog>
   );
 }
@@ -267,7 +299,7 @@ export function Changes({
               <ArrowUpRight />
             </button>
             <Diff
-              text={file.diff || "Only the path was saved for this file."}
+              text={file.diff || "No uncommitted diff for this file."}
             />
           </div>
           {!demo && (

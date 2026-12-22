@@ -3,6 +3,7 @@ import {
   Pins,
   IgnoreEditor,
   AccountLimits,
+  LimitWarningSetting,
 } from "./SettingsPanels";
 import { RtkPanel } from "./RtkPanel";
 import { useEffect, useState } from "react";
@@ -216,10 +217,6 @@ export function SettingsStudio({
   const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(
     null,
   );
-  const [budgetDraft, setBudgetDraft] = useState(
-    studio.settings.tokenBudget ? String(studio.settings.tokenBudget) : "",
-  );
-
   const [confirmFonts, setConfirmFonts] = useState(false);
   const [provider, setProvider] = useState(
     studio.settings.agent === "free" ? "claude" : studio.settings.agent,
@@ -1338,104 +1335,7 @@ export function SettingsStudio({
                     })}
                   </div>
                 )}
-                <div className="st-group">
-                  <div className="st-item stack">
-                    <div className="studio-row spread">
-                      <div className="st-item-info">
-                        <strong>Token warning per chat</strong>
-                        <small>
-                          Set a token target for each chat in this project. Tria
-                          counts input and output together. At 80%, Tria asks
-                          before the next request and each one after that. You
-                          can continue past the target. This setting does not
-                          change your subscription limits.
-                        </small>
-                      </div>
-                      {usageData && studio.settings.tokenBudget > 0 && (
-                        <span className="studio-pill">
-                          {Math.round(
-                            (usageData.session.spent /
-                              studio.settings.tokenBudget) *
-                              100,
-                          )}
-                          % used
-                        </span>
-                      )}
-                    </div>
-                    {usageData && studio.settings.tokenBudget > 0 && (
-                      <div className="us-bar-track">
-                        <div
-                          className={`us-bar-fill ${
-                            usageData.session.spent >=
-                            studio.settings.tokenBudget
-                              ? "over"
-                              : usageData.session.spent >=
-                                  studio.settings.tokenBudget * 0.8
-                                ? "warn"
-                                : ""
-                          }`}
-                          style={{
-                            width: `${Math.min(
-                              100,
-                              Math.round(
-                                (usageData.session.spent /
-                                  studio.settings.tokenBudget) *
-                                  100,
-                              ),
-                            )}%`,
-                          }}
-                        />
-                      </div>
-                    )}
-                    <small className="studio-hint">
-                      {fmtNum(usageData?.session.spent)} tokens used in this
-                      chat ·{" "}
-                      {studio.settings.tokenBudget
-                        ? "Warning starts at " +
-                          fmtNum(Math.ceil(studio.settings.tokenBudget * 0.8)) +
-                          " of " +
-                          fmtNum(studio.settings.tokenBudget)
-                        : "Warnings off"}
-                    </small>
-                    {Number(budgetDraft) > 0 &&
-                      Number.isSafeInteger(Number(budgetDraft)) &&
-                      Number(budgetDraft) !== studio.settings.tokenBudget && (
-                        <small>
-                          Saving this target will trigger warnings at{" "}
-                          {fmtNum(Math.ceil(Number(budgetDraft) * 0.8))} tokens.
-                        </small>
-                      )}
-                    <div className="studio-row">
-                      <input
-                        className="studio-input"
-                        type="number"
-                        min={0}
-                        step={1000}
-                        aria-label="Token target"
-                        placeholder="0 (off)"
-                        value={budgetDraft}
-                        onChange={(e) => setBudgetDraft(e.target.value)}
-                      />
-                      <button
-                        className="studio-btn primary sm"
-                        onClick={() =>
-                          void update({ tokenBudget: Number(budgetDraft || 0) })
-                        }
-                      >
-                        Save
-                      </button>
-                      <button
-                        className="studio-btn sm"
-                        onClick={() => {
-                          setBudgetDraft("");
-                          void update({ tokenBudget: 0 });
-                        }}
-                      >
-                        Turn off
-                      </button>
-                    </div>
-                  </div>
-                </div>
+                <LimitWarningSetting />
 
                 {usageData && usageData.turns.length > 0 && (
                   <div className="st-group">

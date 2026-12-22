@@ -2,6 +2,18 @@ import { PassThrough, Writable } from "node:stream";
 import { createInterface } from "node:readline";
 import { approvalView } from "./approval.mjs";
 
+function liveDiff(filePath) {
+  try {
+    return execFileSync("git", ["diff", "--no-color", "-U3", "--", filePath], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      timeout: 1500,
+    }).trim();
+  } catch {
+    return "";
+  }
+}
+
 // Ink mounts the same React controller as the CLI. Only structured state goes to the webview.
 export function desktopBridge() {
   const input = createInterface({ input: process.stdin });
@@ -65,14 +77,17 @@ export function desktopBridge() {
           question,
           log: log.filter((x) => x.id !== 0),
           changes: changes.map(
-            ({ path, status, added, removed, diff, before }) => ({
-              reversible: before !== undefined,
-              path,
-              status,
-              added,
-              removed,
-              diff,
-            }),
+            ({ path, status, added, removed, diff, before }) => {
+              const text = diff || liveDiff(path);
+              return {
+                reversible: before !== undefined,
+                path,
+                status,
+                added,
+                removed,
+                diff: text || undefined,
+              };
+            },
           ),
         });
       }

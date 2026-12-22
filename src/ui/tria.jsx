@@ -1840,7 +1840,11 @@ function App({desktop}) {
         cmd !== "/skill" &&
         (specialist || Object.hasOwn(db.flows, named));
       if (specialist) q = arg || "Apply /" + named + " to the current project.";
-      else if (custom) q = arg || "Run the saved workflow on the current project.";
+      else if (custom) {
+        q = arg || "/" + named;
+        if (!session.name)
+          session.name = "/" + named + (arg ? " · " + arg.slice(0, 40) : "");
+      }
       const approving = cmd === "/approve";
       const planning = !approving && (cmd === "/plan" || access === "plan");
       if (approving) {
@@ -2220,6 +2224,7 @@ function App({desktop}) {
     desktop.publish(
       {
         local:!!enterWorkspace,
+        path: enterWorkspace ? "" : process.cwd(),
         name: enterWorkspace?"Local chats":path.basename(process.cwd()),
         agent,
         model: db.choices[agent],
@@ -2241,6 +2246,10 @@ function App({desktop}) {
         sessions: db.sessions.map(
           (s) => s.name || s.turns[0]?.q?.slice(0, 55) || "Untitled",
         ),
+        sessionMeta: db.sessions.map((s) => ({
+          a: s.agent || s.turns.at(-1)?.a || "",
+          model: s.turns.at(-1)?.model || "",
+        })),
         extras: [...flowNames, ...skillNames, ...Object.keys(specialists)],
       },
       (m) => {
@@ -2308,6 +2317,25 @@ function App({desktop}) {
           void submit(m.text);
         if (m.type === "resume" && !busy && Number.isInteger(m.index))
           void submit("/resume", false, false, m.index);
+        if (m.type === "deleteSession" && !busy && Number.isInteger(m.index) && db.sessions[m.index]) {
+          const [removed] = db.sessions.splice(m.index, 1);
+          safeSave();
+          if (removed === session) {
+            const next = db.sessions[0];
+            if (next) {
+              void submit("/resume", false, false, 0);
+            } else {
+              session = { turns: [], inputs: [], notes: "" };
+              db.sessions.unshift(session);
+              write([]);
+              setTouchedFiles([]);
+              safeSave();
+              redraw((n) => n + 1);
+            }
+          } else {
+            redraw((n) => n + 1);
+          }
+        }
         if (m.type === "stop") stopTurn();
         if (m.type === "voice") void toggleRecording();
         if (m.type === "paste") pasteImage();

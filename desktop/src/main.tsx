@@ -16,6 +16,7 @@ import {
   PanelRight,
   ArrowLeft,
   ArrowRight,
+  ArrowDown,
   Plus,
   Play,
   ChevronDown,
@@ -25,6 +26,7 @@ import {
   Square,
   X,
   LoaderCircle,
+  AlertCircle,
 } from "lucide-react";
 import {
   commands,
@@ -37,6 +39,8 @@ import { WorkflowStudio } from "./WorkflowStudio";
 import { AgentsStudio } from "./AgentsStudio";
 import {useProviderAccounts} from "./ProviderAccounts";
 import { SettingsStudio } from "./SettingsStudio";
+import { getLowLimitWarning, writeStoredLimit } from "./SettingsPanels";
+import { SidebarSections, type SavedProject } from "./SidebarSections";
 import type { StudioSnapshot } from "./studioTypes";
 import logo from "./logo.svg";
 import mountain from "./mountain.png";
@@ -46,16 +50,60 @@ import "./studio.css";
 const catalog: Record<string, string> = { ...commands, ...settingsCommands, tools:"Browse chat commands",usage:"View token usage and budget",settings:"Open desktop settings" };
 const mod = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
 const demoTask = "Add Google sign-in without breaking email login.";
+const PROJECTS_KEY = "tria.projects";
+const LAST_TARGET_KEY = "tria.lastTarget";
+const SESSION_CACHE_KEY = "tria.sessionsCache";
+const META_CACHE_KEY = "tria.sessionMetaCache";
+function readSavedProjects(): SavedProject[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(PROJECTS_KEY) || "[]");
+    return Array.isArray(list)
+      ? list.filter((p) => p && typeof p.name === "string" && typeof p.path === "string" && p.path)
+      : [];
+  } catch {
+    return [];
+  }
+}
+function readSessionCache(): Record<string, string[]> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SESSION_CACHE_KEY) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
+function readMetaCache(): Record<string, { a: string; model: string }[]> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(META_CACHE_KEY) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
+const entryTitle = (e: State["log"][number]) =>
+  e.rich
+    ? e.title
+        .replace(
+          /(?:\s*·\s*)?(?:Claude Code|Custom Gateway|Codex|Antigravity|Gemini|agy|claude|codex|gemini|free)\s+\/\s+.*$/,
+          "",
+        )
+        .trim()
+    : e.title;
 function App() {
   const [s, set] = useState<State>(empty),
     [text, edit] = useState(""),
     [error, warn] = useState(""),
     [loading, load] = useState(false);
   const [projectExpanded, expandProject] = useState(true);
+  const [sessionCache, setSessionCache] =
+    useState<Record<string, string[]>>(readSessionCache);
+  const [sessionMetaCache, setSessionMetaCache] =
+    useState<Record<string, { a: string; model: string }[]>>(readMetaCache);
   const [left, sidebar] = useState(true),
     [right, panel] = useState(true),
     [idx, select] = useState(0),
     [hide, dismiss] = useState(false),
+    [showJump, setShowJump] = useState(false),
     [studio, setStudio] = useState<StudioSnapshot | null>(null),
     [modal, setModal] = useState<"workflows" | "agents" | "settings" | "search" | null>(null),
     [settingsTab, setSettingsTab] = useState<"general" | "usage" | "providers" | "context">("general"),
@@ -109,8 +157,133 @@ function App() {
   const accounts=useProviderAccounts(studioCall,!!studio && !s.demo);
   const [setupDone,finishSetup]=useState(()=>localStorage.getItem("tria.setup")==="done");
   const [uploading,setUploading]=useState(false);
+  const [projects, setProjects] = useState<SavedProject[]>(readSavedProjects);
+  const [sidebarLoaded, setSidebarLoaded] = useState(false);
   const setup=!!studio?.settings.firstRun&&!setupDone&&!s.demo&&!loading&&!!studio.available.length&&!modal;
-  useEffect(()=>{void open("chat")},[]);
+  useEffect(() => {
+    let active = true;
+    invoke<{
+      projects?: SavedProject[];
+      lastTarget?: string;
+      sessionCache?: Record<string, string[]>;
+      sessionMetaCache?: Record<string, { a: string; model: string }[]>;
+    }>("load_sidebar")
+      .then((disk) => {
+        if (!active) return;
+        const projs =
+          Array.isArray(disk?.projects) && disk.projects.length
+            ? disk.projects.filter(
+                (p) => p && typeof p.name === "string" && typeof p.path === "string" && p.path,
+              )
+            : readSavedProjects();
+        const cache =
+          disk?.sessionCache && typeof disk.sessionCache === "object"
+            ? { ...readSessionCache(), ...disk.sessionCache }
+            : readSessionCache();
+        const meta =
+          disk?.sessionMetaCache && typeof disk.sessionMetaCache === "object"
+            ? { ...readMetaCache(), ...disk.sessionMetaCache }
+            : readMetaCache();
+        setProjects(projs);
+        setSessionCache(cache);
+        setSessionMetaCache(meta);
+        try {
+          localStorage.setItem(PROJECTS_KEY, JSON.stringify(projs));
+          localStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(cache));
+          localStorage.setItem(META_CACHE_KEY, JSON.stringify(meta));
+        } catch {}
+        const saved =
+          typeof disk?.lastTarget === "string"
+            ? disk.lastTarget
+            : localStorage.getItem(LAST_TARGET_KEY);
+        setSidebarLoaded(true);
+        if (saved && saved !== "chat" && projs.some((p) => p.path === saved)) {
+          void open("path", "", false, saved);
+        } else {
+          void open("chat");
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setSidebarLoaded(true);
+        const saved = localStorage.getItem(LAST_TARGET_KEY);
+        const known = saved && readSavedProjects().some((p) => p.path === saved);
+        if (known) void open("path", "", false, saved);
+        else void open("chat");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!sidebarLoaded) return;
+    const lastTarget = s.local
+      ? "chat"
+      : s.path && !s.demo
+        ? s.path
+        : localStorage.getItem(LAST_TARGET_KEY) || "chat";
+    void invoke("save_sidebar", {
+      data: { projects, lastTarget, sessionCache, sessionMetaCache },
+    }).catch(() => {});
+  }, [sidebarLoaded, projects, sessionCache, sessionMetaCache, s.local, s.path, s.demo]);
+  useEffect(() => {
+    if (s.demo || !s.name) return;
+    const cacheKey = s.local ? "chat" : s.path;
+    if (cacheKey) {
+      setSessionCache((prev) => {
+        const cur = prev[cacheKey];
+        if (
+          cur &&
+          cur.length === s.sessions.length &&
+          cur.every((x, i) => x === s.sessions[i])
+        )
+          return prev;
+        const next = { ...prev, [cacheKey]: s.sessions };
+        try {
+          localStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+      if (s.sessionMeta) {
+        setSessionMetaCache((prev) => {
+          const next = { ...prev, [cacheKey]: s.sessionMeta! };
+          try {
+            localStorage.setItem(META_CACHE_KEY, JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+      }
+    }
+    if (s.local) {
+      try {
+        localStorage.setItem(LAST_TARGET_KEY, "chat");
+      } catch {}
+      return;
+    }
+    if (s.path) {
+      try {
+        localStorage.setItem(LAST_TARGET_KEY, s.path);
+      } catch {}
+      setProjects((prev) => {
+        if (prev.some((p) => p.path === s.path)) return prev;
+        const next = [...prev, { name: s.name, path: s.path! }];
+        try {
+          localStorage.setItem(PROJECTS_KEY, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+    }
+  }, [s.demo, s.local, s.name, s.path, s.sessions]);
+  const [limitTick, setLimitTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setLimitTick((n) => n + 1);
+    window.addEventListener("tria:limits", bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener("tria:limits", bump);
+      window.removeEventListener("storage", bump);
+    };
+  }, []);
   useEffect(()=>{
     if(!studio||s.demo||!s.name)return;
     const agent=studio.settings.agent;
@@ -118,6 +291,25 @@ function App() {
     void studioCall("models",{agent}).catch(()=>{});
     void studioCall("efforts",{agent,model:studio.settings.model}).catch(()=>{});
   },[s.demo,s.name,studio?.settings.agent,studio?.settings.model,studio?.available.join(",")]);
+  useEffect(() => {
+    if (!studio || s.demo || !s.name || s.busy) return;
+    const live = studio.available.filter((id) => ["codex", "agy"].includes(id));
+    if (!live.length) return;
+    let alive = true;
+    for (const id of live) {
+      studioCall<{ name: string; rows: { label: string; pct: number; reset: string }[] }[]>(
+        "usage.limits",
+        { provider: id },
+      )
+        .then((data) => {
+          if (alive) writeStoredLimit(id, data.length ? data : "No limits reported.");
+        })
+        .catch(() => {});
+    }
+    return () => {
+      alive = false;
+    };
+  }, [s.demo, s.name, s.busy, studio?.available.join(",")]);
   async function upload(image?:File){
     if(uploading||loading||s.busy)return;
     setUploading(true);warn("");
@@ -139,11 +331,13 @@ function App() {
     void post({ type: "file", path });
   }, []);
   async function open(
-    target: "folder" | "demo" | "chat" = "folder",
+    target: "folder" | "demo" | "chat" | "path" = "folder",
     then = "",
     clearDraft = false,
+    folderPath?: string,
+    resumeIndex?: number,
   ) {
-    if (loading || s.busy) return;
+    if (loading) return;
     load(true);
     warn("");
     const stream = new Channel<Message>(),
@@ -168,6 +362,21 @@ function App() {
           w.reject(new Error("Project closed"));
         studioWaiters.current.clear();
         warn("Project closed. Open a folder to reconnect.");
+        return;
+      }
+      if (e.type === "projectPath" && e.path) {
+        const proj = { name: e.name || e.path.split(/[\\/]/).pop() || e.path, path: e.path };
+        try {
+          localStorage.setItem(LAST_TARGET_KEY, proj.path);
+        } catch {}
+        setProjects((prev) => {
+          if (prev.some((p) => p.path === proj.path)) return prev;
+          const next = [...prev, proj];
+          try {
+            localStorage.setItem(PROJECTS_KEY, JSON.stringify(next));
+          } catch {}
+          return next;
+        });
         return;
       }
       if (e.type === "studio") {
@@ -204,12 +413,14 @@ function App() {
         expandProject(true);
         follow.current = true;
         if (then) void post({ type: "send", text: then });
+        else if (typeof resumeIndex === "number" && resumeIndex >= 0)
+          void post({ type: "resume", index: resumeIndex });
         input.current?.focus();
       }
     };
     channel.current = stream;
     try {
-      if (!(await invoke("open_project", { target, events: stream }))) {
+      if (!(await invoke("open_project", { target, ...(folderPath ? { path: folderPath } : {}), events: stream }))) {
         channel.current = old;
         load(false);
       }
@@ -364,8 +575,14 @@ function App() {
       <PanelRight />
     </button>
   );
+  const activeAgent = s.agent || studio?.settings.agent || "";
+  const limitWarn =
+    limitTick >= 0 && !s.demo && activeAgent
+      ? getLowLimitWarning([activeAgent])
+      : null;
   const composer = (
-    <div className="composer">
+    <>
+      <div className={"composer" + (limitWarn ? " warn" : "")}>
       {!s.voiceStatus && choices.length > 0 && (
         <div className="matches">
           {choices.map((key, n) => (
@@ -496,7 +713,16 @@ function App() {
           </button>
         )}
       </footer></>}
-    </div>
+      </div>
+      {limitWarn && (
+        <div className="limit-warn" role="alert">
+          <AlertCircle />
+          <span>
+            {limitWarn.provider} · {limitWarn.label} limit low ({limitWarn.pct}% left{limitWarn.reset})
+          </span>
+        </div>
+      )}
+    </>
   );
   return (
     <>
@@ -545,61 +771,72 @@ function App() {
           {left && "Agents"}
         </button>
         {left ? (
-          <>
-            <header>
-              Projects
-              <i />
-              <button
-                title="Open project"
-                disabled={!!s.busy}
-                onClick={() => open()}
-              >
-                <Plus />
-              </button>
-            </header>
-            {s.name ? (
-              <>
-                <button
-                  aria-expanded={projectExpanded}
-                  onClick={() => expandProject(!projectExpanded)}
-                >
-                  <Folder />
-                  <span title={s.name}>{s.local ? "Local chats" : s.name}</span>
-                  <i />
-                  <ChevronDown
-                    style={{
-                      transform: projectExpanded ? "" : "rotate(-90deg)",
-                    }}
-                  />
-                </button>
-                <section hidden={!projectExpanded}>
-                  {s.demo ? (
-                    <button className="selected">Sample workflow</button>
-                  ) : (
-                    s.sessions.map((name, i) => (
-                      <button
-                        disabled={!!s.busy}
-                        key={i}
-                        className={i === s.current ? "selected" : ""}
-                        onClick={() => {
-                          follow.current = true;
-                          void post({ type: "resume", index: i });
-                        }}
-                      >
-                        <MessageSquare />
-                        <span>{name}</span>
-                      </button>
-                    ))
-                  )}
-                </section>
-              </>
-            ) : (
-              <button onClick={() => open()}>
-                <FolderOpen />
-                Open folder
-              </button>
-            )}
-          </>
+          <SidebarSections
+            s={s}
+            loading={loading}
+            projects={projects}
+            sessionCache={sessionCache}
+            sessionMetaCache={sessionMetaCache}
+            onOpenProject={(projPath, resumeIdx) =>
+              void (projPath
+                ? open("path", "", false, projPath, resumeIdx)
+                : open("folder"))
+            }
+            onOpenChat={(resumeIdx) =>
+              void open("chat", "", false, undefined, resumeIdx)
+            }
+            onResume={(i) => {
+              follow.current = true;
+              void post({ type: "resume", index: i });
+            }}
+            onDeleteSession={(i) => {
+              const cacheKey = s.local ? "chat" : s.path;
+              set((prev) => ({
+                ...prev,
+                sessions: prev.sessions.filter((_, idx) => idx !== i),
+                sessionMeta: prev.sessionMeta?.filter((_, idx) => idx !== i),
+              }));
+              if (cacheKey) {
+                setSessionCache((prev) => {
+                  const next = {
+                    ...prev,
+                    [cacheKey]: (prev[cacheKey] || []).filter((_, idx) => idx !== i),
+                  };
+                  try {
+                    localStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(next));
+                  } catch {}
+                  return next;
+                });
+                setSessionMetaCache((prev) => {
+                  const next = {
+                    ...prev,
+                    [cacheKey]: (prev[cacheKey] || []).filter((_, idx) => idx !== i),
+                  };
+                  try {
+                    localStorage.setItem(META_CACHE_KEY, JSON.stringify(next));
+                  } catch {}
+                  return next;
+                });
+              }
+              void post({ type: "deleteSession", index: i });
+            }}
+            onRemoveProject={(projPath, active) => {
+              setProjects((prev) => {
+                const next = prev.filter((p) => p.path !== projPath);
+                try {
+                  localStorage.setItem(PROJECTS_KEY, JSON.stringify(next));
+                } catch {}
+                return next;
+              });
+              if (active) void open("chat");
+            }}
+            onReveal={(projPath) =>
+              void invoke("reveal_path", { path: projPath }).catch((e) =>
+                warn(String(e)),
+              )
+            }
+            onShowTasks={() => run("/tasks")}
+          />
         ) : (
           <button
             title="Open folder"
@@ -654,7 +891,7 @@ function App() {
               <FolderOpen />
             </button>
           )}
-          {working && !right && toggle}
+          {working && s.changes.length > 0 && !right && toggle}
         </header>
         {error && (
           <button className="red" onClick={() => warn("")}>
@@ -692,8 +929,10 @@ function App() {
               ref={scroll}
               onScroll={(e) => {
                 const el = e.currentTarget;
-                follow.current =
+                const nearBottom =
                   el.scrollHeight - el.scrollTop - el.clientHeight < 70;
+                follow.current = nearBottom;
+                setShowJump(!nearBottom);
               }}
             >
               {s.demo && !s.log.length && (
@@ -716,19 +955,22 @@ function App() {
                       </button>
                     ))}
                   </p>
-                ) : (
-                  <article key={i}>
-                    <img src={logo} />
-                    <small>{e.title}</small>
-                    <Activity steps={e.steps} />
-                    {e.rich ? (
-                      <Answer text={e.body} open={openFile} />
-                    ) : (
-                      <div className="body">{e.body}</div>
-                    )}
-                    <small>{e.summary}</small>
-                  </article>
-                ),
+                ) : (() => {
+                  const heading = entryTitle(e);
+                  return (
+                    <article key={i}>
+                      <img src={logo} />
+                      {heading && <small>{heading}</small>}
+                      <Activity steps={e.steps} />
+                      {e.rich ? (
+                        <Answer text={e.body} open={openFile} />
+                      ) : (
+                        <div className="body">{e.body}</div>
+                      )}
+                      {e.summary && <small>{e.summary}</small>}
+                    </article>
+                  );
+                })(),
               )}
               {s.busy && (
                 <article>
@@ -740,6 +982,21 @@ function App() {
               )}
             </div>
             <section className="bottom">
+              {showJump && !s.question && (
+                <button
+                  className="jump-bottom"
+                  aria-label="Jump to bottom"
+                  title="Jump to bottom"
+                  onClick={() => {
+                    const el = scroll.current;
+                    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+                    follow.current = true;
+                    setShowJump(false);
+                  }}
+                >
+                  <ArrowDown />
+                </button>
+              )}
               {!!s.jobs && (
                 <button onClick={() => run("/tasks")}>
                   {s.jobs} background {s.jobs === 1 ? "task" : "tasks"}
@@ -748,12 +1005,27 @@ function App() {
               {!!s.queued && (
                 <button onClick={() => run("/queue")}>{s.queued} queued</button>
               )}
+              {s.question && !s.question.searchable && (
+                <QuestionBox
+                  key={s.question.id}
+                  q={s.question}
+                  answer={(value) => {
+                    const id = s.question!.id;
+                    if (s.demo) set({ ...s, question: null });
+                    void post(
+                      s.demo && value === null
+                        ? { type: "stop" }
+                        : { type: "answer", id, value },
+                    );
+                  }}
+                />
+              )}
               {composer}
             </section>
           </>
         )}
       </main>
-      {working && right && (
+      {working && right && s.changes.length > 0 && (
         <Changes
           files={s.changes}
           run={run}
@@ -891,7 +1163,7 @@ function App() {
         />
       )}
       {setup&&studio&&<Setup studio={studio} call={studioCall} close={()=>{localStorage.setItem("tria.setup","done");finishSetup(true)}}/>}
-      {s.question && (
+      {s.question && (s.question.searchable || !working) && (
         <QuestionBox
           key={s.question.id}
           q={s.question}

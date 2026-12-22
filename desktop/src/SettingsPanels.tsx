@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { StudioCall, StudioSnapshot } from "./studioTypes";
 type Props = {
   call: StudioCall;
@@ -250,6 +250,191 @@ type Group = {
   name: string;
   rows: { label: string; pct: number; reset: string }[];
 };
+export const LIMITS_KEY = "tria.usage.limits";
+export const LIMIT_WARN_KEY = "tria.usage.limitWarn";
+export type StoredLimit = { data: Group[] | string; at: number };
+export type LimitWarnConfig = {
+  enabled: boolean;
+  window: "daily" | "weekly";
+  threshold: number;
+};
+export function readStoredLimits(): Record<string, StoredLimit> {
+  try {
+    return JSON.parse(localStorage.getItem(LIMITS_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+export function writeStoredLimit(provider: string, data: Group[] | string) {
+  const next = { ...readStoredLimits(), [provider]: { data, at: Date.now() } };
+  try {
+    localStorage.setItem(LIMITS_KEY, JSON.stringify(next));
+  } catch {}
+  window.dispatchEvent(new Event("tria:limits"));
+  return next;
+}
+export function readLimitWarn(): LimitWarnConfig {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LIMIT_WARN_KEY) || "{}");
+    const threshold = Number(raw.threshold);
+    return {
+      enabled: raw.enabled !== false,
+      window: raw.window === "weekly" ? "weekly" : "daily",
+      threshold:
+        Number.isFinite(threshold) && threshold > 0 && threshold < 100
+          ? threshold
+          : 10,
+    };
+  } catch {
+    return { enabled: true, window: "daily", threshold: 10 };
+  }
+}
+export function writeLimitWarn(next: LimitWarnConfig) {
+  try {
+    localStorage.setItem(LIMIT_WARN_KEY, JSON.stringify(next));
+  } catch {}
+  window.dispatchEvent(new Event("tria:limits"));
+}
+function matchWindow(label: string, win: "daily" | "weekly") {
+  return win === "daily"
+    ? /daily|day|24h|5h|five/i.test(label)
+    : /weekly|week|7d|seven/i.test(label);
+}
+const PROVIDER_LABELS: Record<string, string> = {
+  agy: "Antigravity",
+  codex: "Codex",
+  claude: "Claude Code",
+  gemini: "Gemini",
+  free: "Custom Gateway",
+};
+export function getLowLimitWarning(
+  providers: string[] = [],
+  claude?: WindowInfo,
+): { provider: string; label: string; pct: number; reset: string } | null {
+  const cfg = readLimitWarn();
+  if (!cfg.enabled || cfg.threshold <= 0) return null;
+  const stored = readStoredLimits();
+  const list = [...new Set(providers.filter(Boolean))];
+  let lowest: { provider: string; label: string; pct: number; reset: string } | null = null;
+  for (const id of list) {
+    const name = PROVIDER_LABELS[id] || id;
+    if (id === "claude" && claude) {
+      const label = claude.rateLimitType.replaceAll("_", " ");
+      if (
+        matchWindow(label, cfg.window) &&
+        typeof claude.utilization === "number" &&
+        claude.utilization >= 0 &&
+        claude.utilization <= 1
+      ) {
+        const pct = Math.round(100 * (1 - claude.utilization));
+        if (pct < cfg.threshold && (!lowest || pct < lowest.pct)) {
+          const reset = claude.resetsAt
+            ? " · resets " +
+              new Date(claude.resetsAt * 1000).toLocaleString("en", {
+                month: "short",
+                day: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              })
+            : "";
+          lowest = { provider: name, label, pct, reset };
+        }
+      }
+      continue;
+    }
+    const entry = stored[id]?.data;
+    if (!Array.isArray(entry)) continue;
+    for (const group of entry) {
+      for (const row of group.rows) {
+        if (
+          matchWindow(row.label, cfg.window) &&
+          row.pct < cfg.threshold &&
+          (!lowest || row.pct < lowest.pct)
+        ) {
+          lowest = { provider: name, label: row.label, pct: row.pct, reset: row.reset };
+        }
+      }
+    }
+  }
+  return lowest;
+}
+export function LimitWarningSetting() {
+  const [cfg, setCfg] = useState<LimitWarnConfig>(readLimitWarn);
+  const [draft, setDraft] = useState(() => String(readLimitWarn().threshold));
+  function save(next: LimitWarnConfig) {
+    setCfg(next);
+    setDraft(String(next.threshold));
+    writeLimitWarn(next);
+  }
+  return (
+    <div className="st-group">
+      <div className="st-item stack">
+        <div className="studio-row spread">
+          <div className="st-item-info">
+            <strong>Usage limit warning</strong>
+            <small>
+              Warn in chat when the active provider’s remaining {cfg.window}{" "}
+              limit drops under {cfg.threshold}%.
+            </small>
+          </div>
+          <span className="studio-pill">
+            {cfg.enabled
+              ? `${cfg.window === "daily" ? "Daily" : "Weekly"} · < ${cfg.threshold}%`
+              : "Off"}
+          </span>
+        </div>
+        <div className="studio-row">
+          {(["daily", "weekly"] as const).map((w) => (
+            <button
+              key={w}
+              className={`studio-btn sm ${cfg.enabled && cfg.window === w ? "primary" : ""}`}
+              onClick={() => save({ ...cfg, enabled: true, window: w })}
+            >
+              {w === "daily" ? "Daily" : "Weekly"}
+            </button>
+          ))}
+          <button
+            className={`studio-btn sm ${!cfg.enabled ? "primary" : ""}`}
+            onClick={() => save({ ...cfg, enabled: false })}
+          >
+            Off
+          </button>
+          <span className="studio-hint">·</span>
+          {[5, 10, 20].map((pct) => (
+            <button
+              key={pct}
+              className={`studio-btn sm ${cfg.enabled && cfg.threshold === pct ? "primary" : ""}`}
+              onClick={() => save({ ...cfg, enabled: true, threshold: pct })}
+            >
+              {pct}%
+            </button>
+          ))}
+          <input
+            className="studio-input"
+            style={{ width: 64, textAlign: "center" }}
+            type="number"
+            min={1}
+            max={99}
+            aria-label="Limit warning threshold"
+            placeholder="10"
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              const n = Math.round(Number(e.target.value));
+              if (Number.isFinite(n) && n >= 1 && n <= 99) {
+                const next = { ...cfg, enabled: true, threshold: n };
+                setCfg(next);
+                writeLimitWarn(next);
+              }
+            }}
+          />
+          <small className="studio-hint">% left</small>
+        </div>
+      </div>
+    </div>
+  );
+}
 export function AccountLimits({
   studio,
   call,
@@ -259,20 +444,34 @@ export function AccountLimits({
   call: StudioCall;
   claude?: WindowInfo;
 }) {
-  const [checks, set] = useState<Record<string, Group[] | string>>({});
+  const [checks, set] = useState<Record<string, StoredLimit>>(readStoredLimits);
+  const [loading, setLoading] = useState<Record<string, boolean>>({});
+  const providers = studio.providers.filter((p) => p.available);
+  const liveIds = providers
+    .filter((p) => ["codex", "agy"].includes(p.id))
+    .map((p) => p.id);
+
   async function check(provider: string) {
-    set((prev) => ({ ...prev, [provider]: "Checking…" }));
+    setLoading((prev) => ({ ...prev, [provider]: true }));
     try {
       const data = await call<Group[]>("usage.limits", { provider });
-      set((prev) => ({
-        ...prev,
-        [provider]: data.length ? data : "No limits reported.",
-      }));
+      const next = writeStoredLimit(
+        provider,
+        data.length ? data : "No limits reported.",
+      );
+      set(next);
     } catch (e) {
-      set((prev) => ({ ...prev, [provider]: String(e) }));
+      const entry: StoredLimit = { data: String(e), at: Date.now() };
+      set((prev) => ({ ...prev, [provider]: entry }));
+    } finally {
+      setLoading((prev) => ({ ...prev, [provider]: false }));
     }
   }
-  const providers = studio.providers.filter((p) => p.available);
+
+  useEffect(() => {
+    for (const id of liveIds) void check(id);
+  }, [liveIds.join(",")]);
+
   if (!providers.length) return null;
   return (
     <div className="st-group">
@@ -280,24 +479,31 @@ export function AccountLimits({
         <div className="st-item-info">
           <strong>Account limits</strong>
           <small>
-            Includes usage outside Tria. Check runs the selected provider’s CLI
-            in the background.
+            Includes usage outside Tria. Loads automatically and stores the last
+            check for each provider.
           </small>
         </div>
       </div>
       {providers.map((p) => {
         const live = ["codex", "agy"].includes(p.id);
         const percent = claude?.utilization;
-        const claudeStatus = claude
-          ? claude.rateLimitType.replaceAll("_", " ") +
-            " · " +
-            (typeof percent === "number" && percent >= 0 && percent <= 1
-              ? Math.round(100 * (1 - percent)) + "% left"
-              : claude.status || "Last reported") +
-            " · resets " +
-            new Date(claude.resetsAt * 1000).toLocaleString()
-          : "No recent limit reported. Run /usage inside Claude Code to check your subscription.";
-        const data = checks[p.id];
+        const claudePct =
+          typeof percent === "number" && percent >= 0 && percent <= 1
+            ? Math.round(100 * (1 - percent))
+            : null;
+        const claudeReset = claude?.resetsAt
+          ? " · resets " +
+            new Date(claude.resetsAt * 1000).toLocaleString("en", {
+              month: "short",
+              day: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            })
+          : "";
+        const stored = checks[p.id];
+        const data = stored?.data;
+        const busy = !!loading[p.id];
         return (
           <div key={p.id} className="st-item stack">
             <div className="studio-row spread">
@@ -306,22 +512,44 @@ export function AccountLimits({
                 <button
                   className="studio-btn sm"
                   aria-label={"Check " + p.label + " limits"}
-                  disabled={data === "Checking…"}
+                  disabled={busy}
                   onClick={() => check(p.id)}
                 >
-                  {data ? "Refresh" : "Check"}
+                  {busy ? "Checking…" : data ? "Refresh" : "Check"}
                 </button>
               )}
             </div>
-            {!live && (
-              <small className="studio-hint">
-                {p.id === "claude"
-                  ? claudeStatus
-                  : p.id === "gemini"
-                    ? "Run /stats in Gemini CLI."
-                    : "Check your gateway dashboard."}
-              </small>
-            )}
+            {!live &&
+              (p.id === "claude" && claude && claudePct !== null ? (
+                <div className="quota-window">
+                  <div className="studio-row spread">
+                    <small>
+                      {claude.rateLimitType.replaceAll("_", " ")}
+                      {claudeReset}
+                    </small>
+                    <strong>{claudePct}% left</strong>
+                  </div>
+                  <div className="us-bar-track">
+                    <div
+                      className="us-bar-fill"
+                      style={{ width: claudePct + "%" }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <small className="studio-hint">
+                  {p.id === "claude"
+                    ? claude
+                      ? claude.rateLimitType.replaceAll("_", " ") +
+                        " · " +
+                        (claude.status || "Last reported") +
+                        claudeReset
+                      : "Claude Code doesn’t expose a headless quota command. Limits appear after a Claude turn, or run /usage inside Claude Code."
+                    : p.id === "gemini"
+                      ? "Run /stats in Gemini CLI."
+                      : "Check your gateway dashboard."}
+                </small>
+              ))}
             {typeof data === "string" ? (
               <small>{data}</small>
             ) : (

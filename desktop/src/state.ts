@@ -25,6 +25,7 @@ export type Change = {
 };
 export type State = {
   local?: boolean;
+  path?: string;
   name: string;
   demo?: boolean;
   agent: string;
@@ -41,6 +42,7 @@ export type State = {
   files: string[];
   attachments?:{id:string;type:string}[];
   sessions: string[];
+  sessionMeta?: { a: string; model: string }[];
   current: number;
   extras: string[];
   question?: Question | null;
@@ -74,6 +76,7 @@ export type Message =
   | { type: "stream" | "turn" | "notice"; text: string }
   | { type: "activity"; step: Step }
   | { type: "idle" | "new" }
+  | { type: "projectPath"; path: string; name: string }
   | { type: "studio"; data: unknown }
   | { type: "studioResult"; id: number; ok: boolean; data?: unknown; error?: string };
 export function sample(s: State, e: Message): State {

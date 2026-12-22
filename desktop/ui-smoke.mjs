@@ -326,12 +326,15 @@ try {
   await input.fill("/usage");
   await input.press("Enter");
   await page.locator(".usage-provider").getByText("Claude Code").waitFor();
-  assert.ok(actions.slice(start).every(m=>m.type==="studio"&&m.action==="usage.data"));
+  assert.ok(actions.slice(start).every(m=>m.type==="studio"&&["usage.data","usage.limits"].includes(m.action)));
+  await page.getByText("42% left").waitFor();
   await click("Check Antigravity limits");
   await page.getByText("42% left").waitFor();
   if(process.env.SCREENSHOT)await page.screenshot({path:"out/usage.png"});
-  await page.getByLabel("Token target").fill("10000");
-  await page.getByText(/trigger warnings at 8,000/).waitFor();
+  await page.getByLabel("Limit warning threshold").fill("50");
+  await page.getByText(/under 50%/).waitFor();
+  await click("Weekly");
+  await click("Daily");
   await click("Tools & Diagnostics");
   await page.getByText("600 tokens saved").waitFor();
   await click("Configure RTK");
