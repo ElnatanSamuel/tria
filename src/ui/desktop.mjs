@@ -46,6 +46,7 @@ export function desktopBridge() {
         ? {
             id,
             ...approvalView(prompt, true),
+            active: prompt.active,
             items: prompt.items,
             free: !!prompt.free,
             searchable: !!menu && !dialog,
@@ -63,16 +64,22 @@ export function desktopBridge() {
           ...rest,
           question,
           log: log.filter((x) => x.id !== 0),
-          changes: changes.map(({ path, status, added, removed, diff }) => ({
-            path,
-            status,
-            added,
-            removed,
-            diff,
-          })),
+          changes: changes.map(
+            ({ path, status, added, removed, diff, before }) => ({
+              reversible: before !== undefined,
+              path,
+              status,
+              added,
+              removed,
+              diff,
+            }),
+          ),
         });
       }
     },
+    notice: (text) => emit({ type: "notice", text }),
+    studio: (data) => emit({ type: "studio", data }),
+    studioResult: (payload) => emit({ type: "studioResult", ...payload }),
     close: () => emit({ type: "close" }),
     toggleFiles: () => emit({ type: "toggleFiles" }),
     draft: (text) => emit({ type: "draft", text }),
@@ -164,4 +171,45 @@ export function openTerminal(request) {
       });
     });
   }
+}
+
+// Keep projectless history in one store but use separate working directories.
+export function localWorkspaces() {
+  const legacy = process.cwd();
+  const root = path.join(path.dirname(legacy), "Chat files");
+  return (chat) => {
+    if (!chat.folder && chat.turns.length) return process.chdir(legacy);
+    chat.folder ??=
+      new Date().toISOString().slice(0, 10) + "-" + crypto.randomUUID();
+    if (!/^\d{4}-\d{2}-\d{2}-[a-f0-9-]{36}$/.test(chat.folder))
+      throw Error("Invalid chat folder");
+    const dir = path.join(root, chat.folder);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (
+      fs.lstatSync(dir).isSymbolicLink() ||
+      fs.lstatSync(root).isSymbolicLink()
+    )
+      throw Error("Unexpected chat folder link");
+    process.chdir(dir);
+  };
+}
+import fs from "node:fs";
+export function revealChatFolder() {
+  const app =
+    process.platform === "darwin"
+      ? "/usr/bin/open"
+      : process.platform === "win32"
+        ? path.join(process.env.SystemRoot, "explorer.exe")
+        : "xdg-open";
+  const child = spawn(app, [process.cwd()], {
+    stdio: "ignore",
+    detached: true,
+  });
+  return new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
 }

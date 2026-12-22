@@ -1,3 +1,4 @@
+import {authState} from "../agents/auth-state.mjs";
 import {probeGuard} from "../agents/guard.mjs";
 import { resolveTool } from "./process.mjs";
 import os from "node:os";
@@ -94,29 +95,7 @@ export async function doctor(signal) {
         agy: "acp",
         codex: "app-server",
       }[a];
-      let auth = "check in /auth";
-      if (a === "codex")
-        auth = /logged in/i.test((await get(["login", "status"])) || "")
-          ? "signed in"
-          : "login unconfirmed";
-      if (a === "claude") {
-        try {
-          auth = JSON.parse(await check(["auth", "status", "--json"])).loggedIn
-            ? "signed in"
-            : "login required";
-        } catch {
-          auth = "login unconfirmed";
-        }
-      }
-      if (a === "agy" && /^\s*login(?:\s|$)/m.test(help || "") &&
-          /--status\b/.test((await get(["login", "--help"])) || "")) {
-        try {
-          await check(["login", "--status"]);
-          auth = "signed in";
-        } catch (error) {
-          auth = error.code === 1 ? "login required" : "login unconfirmed";
-        }
-      }
+      const auth=(await authState(a,execTool,signal)).label;
       const list = await get(["mcp", "list"]);
       const status =
         list === null

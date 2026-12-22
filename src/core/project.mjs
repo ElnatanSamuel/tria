@@ -33,6 +33,28 @@ const defaults = [
   "pnpm-lock.yaml",
   "bun.lockb",
 ];
+const protectedPaths = [
+  ".git/",
+  ".env",
+  ".env.*",
+  "*.key",
+  "*.pem",
+  ".ssh/",
+  ".aws/",
+  ".tria-cli/",
+  ".tria/tmp/",
+];
+const starter = defaults
+  .filter((rule) => !protectedPaths.includes(rule))
+  .join("\n");
+export const ignoreHeader = "# Tria custom exclusions v1";
+export function exclusionSettings() {
+  const original = fs.existsSync(policyFile) ? lines(policyFile) : null;
+  const content = original?.startsWith(ignoreHeader + "\n")
+    ? original.slice(ignoreHeader.length + 1)
+    : [starter, original].filter(Boolean).join("\n");
+  return { original, content, starter, protectedPaths };
+}
 function lines(name) {
   if (!fs.existsSync(name)) return "";
   const stat = fs.lstatSync(name);
@@ -47,8 +69,11 @@ export function exclude(pattern) {
   fs.appendFileSync(policyFile, "\n" + pattern + "\n");
 }
 export function policy() {
-  const custom = lines(policyFile);
-  const matcher = ignore().add(lines(".gitignore")).add(custom).add(defaults);
+  const { content: custom } = exclusionSettings();
+  const matcher = ignore()
+    .add(lines(".gitignore"))
+    .add(custom)
+    .add(protectedPaths);
   const cwd = process.cwd();
   const realCwd = fs.realpathSync(cwd);
   const blocked = (f) => {
@@ -56,7 +81,8 @@ export function policy() {
     for (const base of cwd === realCwd ? [cwd] : [cwd, realCwd]) {
       const rel = path.relative(base, abs).split(path.sep).join("/");
       if (!rel) return false;
-      if (!path.isAbsolute(rel) && !rel.startsWith("../") && rel !== "..") return matcher.ignores(rel);
+      if (!path.isAbsolute(rel) && !rel.startsWith("../") && rel !== "..")
+        return matcher.ignores(rel);
     }
     const normalized = abs
       .slice(path.parse(abs).root.length)
@@ -67,7 +93,7 @@ export function policy() {
   };
   return {
     blocked,
-    custom: [...defaults, custom].join("\n"),
+    custom: [...protectedPaths, custom].join("\n"),
     patterns: custom,
     assert(f) {
       if (blocked(f) || blocked(fs.realpathSync(f)))

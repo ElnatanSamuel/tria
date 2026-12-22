@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import {readDoc} from "./tools.mjs";
 import { attach } from "../agents/engines.mjs";
 let spool;
 const owned = new Set();
@@ -21,6 +22,23 @@ export function receive(file) {
   const item = attach(file);
   owned.add(item.f);
   return item;
+}
+export function desktopAttachment(file){
+  if(typeof file!=="string"||!path.isAbsolute(file))throw Error("Choose a local file.");
+  if(/\.(png|jpe?g|webp|gif|mp3|m4a|wav|aac|flac|ogg)$/i.test(file))
+    return {...attach(file),stage:true};
+  const content=readDoc(file,128000);
+  if(!content||content.includes("\0")||content.includes("\ufffd"))throw Error("Choose a UTF-8 text or code file up to 128 KB, an image, or audio.");
+  return {f:file,type:"text/plain",content};
+}
+
+export function pastedImage(data){
+  const match=typeof data==="string"&&data.match(/^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)$/);
+  if(!match||match[2].length>28000000)throw Error("Paste a PNG, JPEG, GIF or WebP up to 20 MiB.");
+  spool ||= fs.mkdtempSync(path.join(os.tmpdir(), "tria-paste-"));
+  const file=path.join(spool,"clipboard-"+crypto.randomUUID()+"."+match[1]);
+  fs.writeFileSync(file,Buffer.from(match[2],"base64"),{mode:0o600,flag:"wx"});
+  try{return receive(file)}catch(e){fs.rmSync(file,{force:true});throw e}
 }
 export function paste(allowText = false) {
 
@@ -72,7 +90,8 @@ export function paste(allowText = false) {
 export function forAgent(a, files) {
   if (!["gemini", "agy"].includes(a)) return files;
   return files.map((x) => {
-    if (!owned.has(x.f)) return x;
+    const rel=path.relative(process.cwd(),x.f);
+    if (!owned.has(x.f)&&(!x.stage||(!path.isAbsolute(rel)&&!rel.startsWith(".."+path.sep))))return x;
     const dir = path.resolve(".tria", "tmp");
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const expected = path.join(fs.realpathSync("."), ".tria", "tmp");

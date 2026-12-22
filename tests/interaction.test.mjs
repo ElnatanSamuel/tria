@@ -420,12 +420,13 @@ if(${a === "codex"}){
   send(gem?{type:"tool_use",tool_name:"replace",parameters:{file_path:file}}:{type:"assistant",message:{content:[{type:"tool_use",name:"Edit",input:{file_path:file}}]}});
   write();
   send(gem?{type:"tool_result"}:{type:"user",message:{content:[{type:"tool_result"}]}});
+  if(!gem)send({type:"rate_limit_event",rate_limit_info:{rateLimitType:"five_hour",utilization:0.35,status:"allowed",resetsAt:2000000000}});
   send({type:"result",result:"DONE"});
 }
 `,
       );
       const events = [];
-      await run(
+      const result=await run(
         a,
         "",
         "test",
@@ -437,6 +438,8 @@ if(${a === "codex"}){
         "chat",
         { mode: "edits", onStep: (s) => events.push(s) },
       );
+      if(a==="claude")assert.equal(result.usage.claudeWindow.utilization,0.35);
+      if(a==="free")assert.equal(result.usage?.claudeWindow,undefined);
       const index = events.findIndex((s) => s.title === "File changed");
       assert.ok(
         index >= 0 && index < events.indexOf("done"),
@@ -654,6 +657,30 @@ test("undo restores only the chosen file and refuses subsequent edits", async ()
     sessionFiles(session).map((f) => f.path),
     ["another.txt"],
   );
+});
+test("file revert confirms the complete history and protects external edits", async () => {
+  const {beginChanges,undo,sessionFiles}=await import("../src/core/changes.mjs");
+  const session={},file="two-turns.txt";
+  fs.writeFileSync(file,"initial");
+  for (const value of ["first","second"]){
+    const finish=beginChanges(session,value);
+    fs.writeFileSync(file,value);
+    finish();
+  }
+  await undo(session,async()=>0,file);
+  assert.equal(fs.readFileSync(file,"utf8"),"second");
+  await assert.rejects(undo(session,async()=>{
+    fs.writeFileSync(file,"external");
+    return 1;
+  },file),/changed during confirmation/);
+  assert.equal(fs.readFileSync(file,"utf8"),"external");
+  fs.writeFileSync(file,"second");
+  await undo(session,async({details})=>{
+    assert.match(details,/- second\n\+ initial/);
+    return 1;
+  },file);
+  assert.equal(fs.readFileSync(file,"utf8"),"initial");
+  assert.deepEqual(sessionFiles(session),[]);
 });
 test("one-shot Full access cannot carry over into a queue", async () => {
   const { queuedAccess } = await import("../src/core/controls.mjs");
@@ -2183,7 +2210,9 @@ test("specialists follow the active model, persist custom roles and respect comm
     const db = {flows:{},choices:{codex:"demo"},recent:{}};
     const skills = new Map();
     const menu = {library,db,agent:"codex",skills,add:noop,work:noop,save:noop};
-    assert.equal(await specialistMenu({...menu,ask:answers(0)}),"/senior-qa");
+    const seen = [];
+    assert.equal(await specialistMenu({...menu,ask:async(q)=>{seen.push(q);return 4;}}),"/senior-qa");
+    assert.equal(seen[0].items[0],"+ Create agent");
     await specialistMenu({...menu,arg:"new",ask:answers("smoke","Run smoke tests",0)});
     await assert.rejects(specialistMenu({...menu,arg:"new",ask:answers("agents")}),/unused/);
     db.flows.architect = [];
@@ -2389,4 +2418,67 @@ test("audit fixes: readCommand --flag=path, hasBlockedPath symlink/~/ and .tria-
     process.chdir(origCwd);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("provider accounts distinguish active, signed out and unverifiable CLI sessions", async () => {
+  const {authState,logoutProvider}=await import("../src/agents/auth-state.mjs");
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"tria-accounts-"));
+  const old=process.env.PATH;
+  try {
+    for(const id of ["codex","agy"])fixtureProgram(path.join(dir,id),"process.exit(1)");
+    process.env.PATH=dir;
+    const reply=(stdout)=>({stdout,stderr:""});
+    const signedOut=async()=>reply("Not logged in");
+    assert.equal((await authState("codex",signedOut)).status,"out");
+    await assert.rejects(logoutProvider("codex",signedOut),/Refresh/);
+    const failed=async()=>{throw Error("connection failed")};
+    assert.equal((await authState("codex",failed)).status,"unknown");
+    const calls=[];
+    const agy=async(a,args)=>{
+      assert.equal(a,"agy");
+      const cmd=args.join(" ");
+      calls.push(cmd);
+      if(cmd==="--help")return reply("  login Sign in\n  logout Sign out");
+      if(cmd==="login --help")return reply("--status");
+      if(cmd==="logout")return reply("");
+      assert.equal(cmd,"login --status");
+      if(calls.includes("logout"))throw Object.assign(Error("not signed in"),{code:1});
+      return reply("secret-account-description");
+    };
+    const status=await authState("agy",agy);
+    assert.equal(status.canLogout,true);
+    assert.ok(!JSON.stringify(status).includes("secret-account-description"));
+    assert.ok(!calls.includes("logout"));
+    assert.equal((await logoutProvider("agy",agy)).status,"out");
+    assert.equal(calls.filter(c=>c==="logout").length,1);
+  } finally {
+    process.env.PATH=old;
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test("desktop text attachments reach the prompt as data and aren't sent as images",async t=>{
+  const {desktopAttachment}=await import("../src/core/media.mjs");
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"tria-upload-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,"report.md");
+  fs.writeFileSync(file,"# Attached report");
+  const f=fixture();
+  f.steps=[stage("plan")];
+  f.files=[desktopAttachment(file)];
+  let called=false;
+  f.execute=async(a,m,prompt,media)=>{
+    assert.match(prompt,/Attached report/);
+    assert.match(prompt,/report\.md/);
+    assert.deepEqual(media,[]);
+    called=true;
+    return {text:"ok"};
+  };
+  await runWorkflow({...f,checkpoint:async()=>"hold"});
+  assert.ok(called);
+  fs.writeFileSync(file,Buffer.from([0,1,2]));
+  assert.throws(()=>desktopAttachment(file));
+  const secret=path.join(dir,".env");
+  fs.writeFileSync(secret,"secret");
+  assert.throws(()=>desktopAttachment(secret),/Excluded/);
 });

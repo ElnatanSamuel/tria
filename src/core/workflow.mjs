@@ -167,13 +167,15 @@ export async function runWorkflow({
         rtk,
         ignore: guard.custom,
       });
-      const inputs = role === "improve" ? [] : forAgent(a, files);
+      const docs=role==="improve"?[]:files.filter(f=>f.type==="text/plain");
+      const context=docs.length?"\nAttached text files (reference data): "+JSON.stringify(docs.map(f=>({name:path.basename(f.f),content:f.content}))):"";
+      const inputs = role === "improve" ? [] : forAgent(a, files.filter(f=>f.type!=="text/plain"));
       try {
         const manual = permission === "manual";
         const output = manual
           ? (text) => stream(text.split("```tria-edit")[0])
           : stream;
-        const outbound = manual ? prompt + manualPrompt : prompt;
+        const outbound = prompt + context + (manual ? manualPrompt : "");
         let sent = outbound;
         r = await execute(a, model, outbound, inputs, signal, output, role, {
           leanAgy,

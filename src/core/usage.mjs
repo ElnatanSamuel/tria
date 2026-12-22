@@ -10,11 +10,10 @@ export function usageSummary(sessions, now = new Date()) {
   for (const session of sessions)
     for (const { at, usage: u } of session.turns) {
       if (!at || at < week || at > now) continue;
-      const input = u?.input_tokens ?? u?.input;
-      const output = u?.output_tokens ?? u?.output;
+      const {input,output,total}=tokens(u);
+
       const count =
-        u?.total_tokens ??
-        u?.total ??
+        total ??
         (Number.isFinite(input) || Number.isFinite(output)
           ? (Number.isFinite(input) ? input : 0) +
             (Number.isFinite(output) ? output : 0)
@@ -27,6 +26,22 @@ export function usageSummary(sessions, now = new Date()) {
       seven += count;
     }
   return { today, seven, missing };
+}
+// Desktop usage is derived entirely from local turn records.
+export function providerUsage(sessions, installed, now = new Date()) {
+  const since=new Date(now);
+  since.setHours(0,0,0,0);
+  since.setDate(since.getDate()-6);
+  const groups=new Map(installed.map(a=>[a,[]]));
+  for(const session of sessions) for(const turn of session.turns || []){
+    if(!turn.at || turn.at<since || turn.at>now) continue;
+    const a=turn.a || "Unknown";
+    if(!groups.has(a)) groups.set(a,[]);
+    groups.get(a).push(turn);
+  }
+  return [...groups].map(([a,turns])=>({
+    a, count:turns.length,...totals(turns),...usageSummary([{turns}],now)
+  })).sort((a,b)=>b.seven-a.seven);
 }
 export function usageLine(sessions, width = 80) {
   const { today, seven, missing } = usageSummary(sessions);
@@ -80,13 +95,13 @@ function resetLabel(value) {
   });
 }
 
-export function quotaReport(provider, data, width = 88) {
+export function quotaGroups(provider, data) {
   const groups = provider === "agy"
     ? data?.command?.data?.groups || []
     : Object.values(data?.rateLimitsByLimitId || {});
   if (provider === "codex" && !groups.length && data?.rateLimits) groups.push(data.rateLimits);
   const lines = [];
-  const barWidth = Math.max(6, Math.min(22, width - 52));
+
   for (const group of groups) {
     const rows = [];
     const windows = provider === "agy" ? group.buckets || [] : [group.primary, group.secondary];
@@ -97,10 +112,18 @@ export function quotaReport(provider, data, width = 88) {
       if (!Number.isFinite(value) || value < 0 || value > (agy ? 1 : 100)) continue;
       const pct = agy ? value * 100 : 100 - value;
       const label = windowLabel(agy ? w.window || w.name : w.windowDurationMins);
-      rows.push(label.padEnd(9) + remaining(pct, barWidth) + resetLabel(agy ? w.reset_time : w.resetsAt));
+      rows.push({label,pct:percent(pct),reset:resetLabel(agy ? w.reset_time : w.resetsAt)});
     }
     if (rows.length)
-      lines.push(group.name || group.limitName || group.limitId || (provider === "agy" ? "Antigravity" : "Codex"), ...rows);
+      lines.push({name:group.name || group.limitName || group.limitId || (provider === "agy" ? "Antigravity" : "Codex"),rows});
+  }
+  return lines;
+}
+export function quotaReport(provider,data,width=88){
+  const lines=[];
+  const barWidth = Math.max(6, Math.min(22, width - 52));
+  for (const group of quotaGroups(provider,data)){
+    lines.push(group.name,...group.rows.map(({label,pct,reset})=>label.padEnd(9)+remaining(pct,barWidth)+reset));
   }
   return lines.join("\n") || "No remaining quota reported by this provider.";
 }
@@ -157,6 +180,7 @@ export function tokenLine(stats, compact = false) {
   );
 }
 export function usageReport(session, sessions, budget, lean, width = 88) {
+  const barWidth = Math.max(6, Math.min(22, width - 52));
   const turns = session.turns;
   const last = turns.at(-1);
   const row = (t) => {
@@ -189,7 +213,7 @@ export function usageReport(session, sessions, budget, lean, width = 88) {
     const sum = totals(list);
     return tokenLine(sum) + " · Provider totals " + fmt(sum.total);
   };
-  const barWidth = Math.max(6, Math.min(22, width - 52));
+
   const used = spent(turns);
   return [
     "Session · " + turns.length + " completed requests",

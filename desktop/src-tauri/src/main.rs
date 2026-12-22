@@ -36,7 +36,7 @@ async fn open_project(app: AppHandle, engine: State<'_, Engine>, target: String,
     command.arg(resources.join("resources/engine/worker/main.mjs")).current_dir(dir)
         .env_remove("NODE_OPTIONS").env_remove("NODE_PATH")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
-    if demo {command.arg("--demo");}
+    if demo {command.arg("--demo");} else if target=="chat" {command.args(["--desktop-worker","--local-chat"]);}
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -58,6 +58,14 @@ async fn open_project(app: AppHandle, engine: State<'_, Engine>, target: String,
 }
 
 #[tauri::command]
+async fn choose_attachments(app: AppHandle) -> Result<Vec<String>,String> {
+    app.dialog().file().set_title("Upload file or image").blocking_pick_files()
+        .unwrap_or_default().into_iter().map(|file| {
+            file.into_path().map(|p|p.to_string_lossy().into_owned()).map_err(|e|e.to_string())
+        }).collect()
+}
+
+#[tauri::command]
 fn request(engine: State<Engine>, message: Value) -> Result<(),String>{
     let mut lock=engine.0.lock().unwrap();
     let input=lock.as_mut().and_then(|c|c.stdin.as_mut()).ok_or("Open a project first")?;
@@ -68,7 +76,7 @@ fn main(){
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Engine::default())
-        .invoke_handler(tauri::generate_handler![open_project,request])
+        .invoke_handler(tauri::generate_handler![open_project,request,choose_attachments])
         .build(tauri::generate_context!()).expect("Tria Desktop initialization failed")
         .run(|app,event| if matches!(event,tauri::RunEvent::Exit){stop(&app.state::<Engine>())});
 }

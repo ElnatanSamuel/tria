@@ -1,5 +1,14 @@
 import { useEffect, useState, useRef } from "react";
-import { X, ChevronRight, File, ArrowUpRight } from "lucide-react";
+import {
+  X,
+  Check,
+  FileCode2,
+  ArrowUpRight,
+  PanelRightClose,
+  Undo2,
+  RotateCcw,
+  Files,
+} from "lucide-react";
 import type { Question, Step, Change } from "./state";
 export function QuestionBox({
   q,
@@ -8,8 +17,10 @@ export function QuestionBox({
   q: Question;
   answer: (v: string | number | null) => void;
 }) {
+  const active =
+    q.active ?? q.items?.findIndex((x) => x.startsWith("● ")) ?? -1;
   const [text, set] = useState(""),
-    [index, select] = useState(0);
+    [index, select] = useState(Math.max(0, active));
   const choices = (q.items || [])
     .map((name, i) => ({ name, i }))
     .filter(
@@ -93,7 +104,19 @@ export function QuestionBox({
               value={text}
               onChange={(e) => {
                 set(e.target.value);
-                select(0);
+                select(
+                  Math.max(
+                    0,
+                    (q.items || [])
+                      .map((name, i) => ({ name, i }))
+                      .filter((x) =>
+                        x.name
+                          .toLowerCase()
+                          .includes(e.target.value.toLowerCase()),
+                      )
+                      .findIndex((x) => x.i === active),
+                  ),
+                );
               }}
             />
           )}
@@ -105,7 +128,12 @@ export function QuestionBox({
                 onFocus={() => select(n)}
                 onClick={() => answer(i)}
               >
-                {name}
+                <span>
+                  {active >= 0 ? name.replace(/^● /, "").trim() : name}
+                </span>
+                {i === active && (
+                  <Check aria-label="Current" className="green" />
+                )}
               </button>
             ))}
           </div>
@@ -133,18 +161,35 @@ export function Activity({ steps = [] }: { steps?: Step[] }) {
   );
 }
 function Diff({ text }: { text: string }) {
+  let oldLine = 0,
+    newLine = 0;
   return (
     <pre className="diff">
-      {text.split("\n").map((line, i) => (
-        <span
-          key={i}
-          className={
-            line.startsWith("+") ? "plus" : line.startsWith("-") ? "minus" : ""
-          }
-        >
-          {line + "\n"}
-        </span>
-      ))}
+      {text.split("\n").map((line, i) => {
+        const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
+        if (hunk) {
+          oldLine = Number(hunk[1]);
+          newLine = Number(hunk[2]);
+        }
+        const added = line.startsWith("+"),
+          removed = line.startsWith("-");
+        const numbered =
+          !hunk &&
+          (added || removed || line.startsWith(" ")) &&
+          (oldLine || newLine);
+        const number = numbered ? (removed ? oldLine : newLine) : "";
+        if (numbered && !added) oldLine++;
+        if (numbered && !removed) newLine++;
+        return (
+          <span
+            key={i}
+            data-line={number}
+            className={added ? "plus" : removed ? "minus" : hunk ? "hunk" : ""}
+          >
+            {line + "\n"}
+          </span>
+        );
+      })}
     </pre>
   );
 }
@@ -152,55 +197,101 @@ export function Changes({
   files,
   run,
   demo,
+  locked,
+  close,
+  revert,
 }: {
   files: Change[];
   run: (s: string) => void;
   demo?: boolean;
+  locked: boolean;
+  close: () => void;
+  revert: (path: string) => void;
 }) {
   const [path, pick] = useState("");
   const file = files.find((f) => f.path === path) || files[0];
+  const total = files.reduce(
+    (r, f) => [r[0] + (f.added || 0), r[1] + (f.removed || 0)],
+    [0, 0],
+  );
   return (
-    <aside>
-      <header>
-        Changes <small>{files.length}</small>
-      </header>
-      {files.map((f) => (
-        <button
-          key={f.path}
-          className={f === file ? "selected" : ""}
-          onClick={() => pick(f.path)}
-        >
-          <File />
-          {f.path}
-          <i />
-          {f.added != null && (
-            <>
-              <span className="green">+{f.added}</span>
-              <span className="red">−{f.removed}</span>
-            </>
-          )}
+    <aside aria-label="Changes">
+      <header data-tauri-drag-region="">
+        <strong>Changes</strong>
+        <small>{files.length}</small>
+        <i />
+        {!!files.length && (
+          <>
+            <span className="green">+{total[0]}</span>
+            <span className="red">−{total[1]}</span>
+          </>
+        )}
+        <button title="Hide changes" onClick={close}>
+          <PanelRightClose />
         </button>
-      ))}
-      {file ? (
+      </header>
+      {!file ? (
+        <div className="noChanges">
+          <Files />
+          No changes in this chat
+        </div>
+      ) : (
         <>
-          <header>
-            <button disabled={demo} onClick={() => run("/open " + file.path)}>
+          <div className="fileList">
+            {files.map((f) => (
+              <button
+                key={f.path}
+                title={f.path}
+                className={f === file ? "selected" : ""}
+                onClick={() => pick(f.path)}
+              >
+                <FileCode2 />
+                <span>{f.path.split(/[\\/]/).pop()}</span>
+                <i />
+                {f.added != null && (
+                  <>
+                    <span className="green">+{f.added}</span>
+                    <span className="red">−{f.removed}</span>
+                  </>
+                )}
+              </button>
+            ))}
+          </div>
+          <div className="patch" key={file.path}>
+            <button
+              className="filePath"
+              disabled={demo}
+              onClick={() => run("/open " + file.path)}
+            >
               {file.path}
               <ArrowUpRight />
             </button>
-          </header>
-          <Diff text={file.diff || "Only the path was saved for this file."} />
+            <Diff
+              text={file.diff || "Only the path was saved for this file."}
+            />
+          </div>
+          {!demo && (
+            <footer>
+              <button
+                title="Choose a turn and file to undo"
+                disabled={locked}
+                onClick={() => run("/undo")}
+              >
+                <Undo2 />
+                Undo…
+              </button>
+              <button
+                title="Review restoring this file to its initial state"
+                className="restore"
+                disabled={locked || !file.reversible}
+                onClick={() => revert(file.path)}
+              >
+                <RotateCcw />
+                Revert file…
+              </button>
+            </footer>
+          )}
         </>
-      ) : (
-        <small>No changes in this chat</small>
-      )}
-      {!demo && (
-        <footer>
-          <button onClick={() => run("/changes")}>
-            Review changes <ChevronRight />
-          </button>
-          <button onClick={() => run("/undo")}>Undo…</button>
-        </footer>
       )}
     </aside>
   );

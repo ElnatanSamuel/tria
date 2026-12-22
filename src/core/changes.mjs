@@ -81,28 +81,47 @@ export function beginChanges(session, task) {
     return true;
   };
 }
-export async function undo(session, ask) {
+export async function undo(session, ask, revertPath) {
   const turns = memory.get(session)?.filter((t) => t.edits.length);
   if (!turns?.length)
     return "No reversible text changes in this run. See /changes.";
-  const turn =
-    turns[
-      await ask({
-        title: "Choose a turn",
-        items: turns.map(
-          (t) =>
-            new Date(t.at).toLocaleTimeString() + " · " + t.task.slice(0, 55),
-        ),
-      })
-    ];
-  if (!turn) return "Cancelled.";
-  const edit =
-    turn.edits[
-      await ask({
-        title: "Choose a file to restore",
-        items: turn.edits.map((e) => e.detail),
-      })
-    ];
+  let turn, edit;
+  if (revertPath !== undefined) {
+    const entry = panel(session).get(revertPath);
+    if (!entry || !("before" in entry))
+      throw Error("No saved version in this run.");
+    const history = turns.flatMap((t) =>
+      t.edits.filter((e) => e.detail === revertPath),
+    );
+    if (
+      !history.length ||
+      history.at(-1).before !== entry.before ||
+      history.some((e, i) => i && e.after !== history[i - 1].before)
+    )
+      throw Error(
+        "The edit history is incomplete. Use Undo to review individual changes.",
+      );
+    edit = { ...history.at(-1), after: history[0].after };
+  } else {
+    turn =
+      turns[
+        await ask({
+          title: "Choose a turn",
+          items: turns.map(
+            (t) =>
+              new Date(t.at).toLocaleTimeString() + " · " + t.task.slice(0, 55),
+          ),
+        })
+      ];
+    if (!turn) return "Cancelled.";
+    edit =
+      turn.edits[
+        await ask({
+          title: "Choose a file to restore",
+          items: turn.edits.map((e) => e.detail),
+        })
+      ];
+  }
   if (!edit) return "Cancelled.";
   const { detail: file, before, after, mode } = edit;
   if (inspect(file) !== after)
@@ -115,7 +134,7 @@ export async function undo(session, ask) {
     (await ask({
       title: (before === null ? "Remove " : "Restore ") + file + "?",
       details,
-      items: ["Cancel", "Undo this file"],
+      items: ["Cancel", revertPath ? "Revert file" : "Undo this file"],
     })) !== 1
   )
     return "Cancelled.";
@@ -129,6 +148,10 @@ export async function undo(session, ask) {
     writeAtomic(file, before, mode);
   }
   recordFile(session, { detail: file, before: after, after: before });
+  if (revertPath) {
+    for (const t of turns) t.edits = t.edits.filter((e) => e.detail !== file);
+    return "Reverted " + file;
+  }
   turn.edits.splice(turn.edits.indexOf(edit), 1);
   return "Undid changes to " + file;
 }

@@ -117,7 +117,7 @@ test("project skill discovery", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-import { usageSummary } from "../src/core/usage.mjs";
+import { providerUsage, usageSummary } from "../src/core/usage.mjs";
 import { policy, exclude, tree } from "../src/core/project.mjs";
 import { promptFor, preserveDetails } from "../src/core/prompts.mjs";
 test("calendar totals separate missing reports and omit the eighth day", () => {
@@ -778,5 +778,36 @@ test("audit fixes: staged media, unset PATH, sandbox project secrets, updateInst
     await assert.rejects(() => updateInstall(fakeDir, async () => 1), /extracted Tria release/);
   } finally {
     fs.rmSync(fakeDir, { recursive: true, force: true });
+  }
+});
+
+test("desktop provider totals include Claude, idle and historical providers",()=>{
+  const at=Date.now();
+  const sessions=[{turns:[
+    {at,a:"claude",usage:{input_tokens:60,output_tokens:10,cache_read_input_tokens:9}},
+    {at,a:"agy",usage:{total_tokens:30}},
+    {at,a:"claude"},{at:at-9*86400000,a:"codex",usage:{total_tokens:60}}
+  ]}];
+  const rows=providerUsage(sessions,["claude","codex"],new Date(at));
+  assert.deepEqual(rows.map(r=>[r.a,r.seven,r.missing]),[["claude",70,1],["agy",30,0],["codex",0,0]]);
+  assert.equal(rows[0].cache,9);
+});
+
+test("custom exclusion lists replace generated defaults but preserve private paths",async()=>{
+  const {exclusionSettings,ignoreHeader}=await import("../src/core/project.mjs");
+  const cwd=process.cwd(),dir=fs.mkdtempSync(path.join(os.tmpdir(),"tria-exclude-"));
+  try {
+    process.chdir(dir);
+    exclude("archive/");
+    assert.match(exclusionSettings().content,/node_modules/);
+    assert.equal(policy().blocked("archive/data"),true);
+    fs.writeFileSync(".triaignore",ignoreHeader+"\nprivate/\n!.env");
+    assert.equal(policy().blocked("node_modules/pkg"),false);
+    assert.equal(policy().blocked("private/data"),true);
+    assert.equal(policy().blocked(".env"),true);
+    assert.equal(policy().blocked(".ssh/config"),true);
+  } finally {
+    process.chdir(cwd);
+    fs.rmSync(dir,{recursive:true,force:true});
   }
 });

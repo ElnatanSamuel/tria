@@ -506,3 +506,129 @@ nav.rail svg {
 nav.rail .collapse svg {
   transform: scaleX(-1);
 }
+.brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.brand h2 {
+  margin: 0 0 0 9px;
+}
+.brand .collapse {
+  margin: 0;
+}
+.rail .brand {
+  flex-direction: column;
+}
+aside {
+  padding: 0 12px 12px;
+  overflow: hidden;
+}
+aside header small {
+  background: #ffffff10;
+  border-radius: 9px;
+  padding: 1px 6px;
+}
+.noChanges {
+  margin: auto;
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  color: var(--dim);
+}
+.noChanges svg {
+  width: 25px;
+  height: 25px;
+}
+.fileList {
+  max-height: 32%;
+  overflow: auto;
+  flex: none;
+}
+.fileList button {
+  width: 100%;
+  font-size: 12px;
+}
+.fileList button span:first-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fileList button svg {
+  color: var(--dim);
+}
+.fileList .selected svg {
+  color: var(--accent);
+}
+.patch {
+  margin-top: 14px;
+  min-height: 0;
+  overflow: auto;
+  background: #161618;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+}
+.filePath {
+  position: sticky;
+  top: 0;
+  width: 100%;
+  background: #202022;
+  border-radius: 0;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #ddd;
+}
+.patch pre {
+  margin: 10px 0;
+}
+.patch .diff span {
+  display: flex;
+  gap: 12px;
+}
+.patch .diff span[data-line=""]:before {
+  display: none;
+}
+.patch .diff .hunk {
+  color: #999fac;
+  background: #ffffff05;
+}
+.patch .diff span:before {
+  content: attr(data-line);
+  width: 2em;
+  text-align: right;
+  color: #888;
+  flex: none;
+  user-select: none;
+}
+aside footer {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+aside footer button {
+  padding: 8px 10px;
+  border-radius: 8px;
+  justify-content: center;
+  flex: 1;
+  white-space: nowrap;
+  background: #242426;
+}
+aside footer .restore {
+  color: #ffaaa6;
+  border-color: #603c40;
+  background: #342428;
+}
+dialog .options button {
+  justify-content: space-between;
+  padding: 10px 12px;
+}
+dialog .options button.selected {
+  background: #ffffff12;
+  box-shadow: inset 0 0 0 1px #ffffff0d;
+}
+dialog .options button:hover:not(.selected) {
+  background: transparent;
+}
+dialog input:focus {
+  border-color: #757579;
+}

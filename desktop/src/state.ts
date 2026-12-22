@@ -1,4 +1,5 @@
 export type Question = {
+  active?: number;
   id: number | string;
   title: string;
   details?: string;
@@ -16,12 +17,14 @@ export type Entry = {
   attachments?: string[];
 };
 export type Change = {
+  reversible?: boolean;
   path: string;
   diff?: string;
   added?: number;
   removed?: number;
 };
 export type State = {
+  local?: boolean;
   name: string;
   demo?: boolean;
   agent: string;
@@ -36,12 +39,13 @@ export type State = {
   jobs?: number;
   queued: number;
   files: string[];
+  attachments?:{id:string;type:string}[];
   sessions: string[];
   current: number;
   extras: string[];
   question?: Question | null;
   voiceStatus?: string;
-  voiceFrame?: { partial: string; levels: number[] };
+  voiceFrame?: { started:number;language?:string; partial: string; levels: number[] };
   showFiles?: boolean;
 };
 export const empty: State = {
@@ -69,7 +73,9 @@ export type Message =
   | { type: "stage"; title: string }
   | { type: "stream" | "turn" | "notice"; text: string }
   | { type: "activity"; step: Step }
-  | { type: "idle" | "new" };
+  | { type: "idle" | "new" }
+  | { type: "studio"; data: unknown }
+  | { type: "studioResult"; id: number; ok: boolean; data?: unknown; error?: string };
 export function sample(s: State, e: Message): State {
   switch (e.type) {
     case "ready":

@@ -35,6 +35,7 @@ export async function selectEffort(
   const values = ["", ...choices.filter((c) => c !== current)];
   if (current && choices.includes(current)) values.unshift(current);
   const index = await ask({
+    active: values.indexOf(current),
     title: a + " / " + (model || "default") + " · Reasoning effort",
     items: values.map(
       (v) => (v === current ? "● " : "  ") + (v || "Provider default"),

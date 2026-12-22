@@ -42,8 +42,9 @@ import { providers, installProvider } from "../agents/providers.mjs";
 import { refreshProviders } from "../agents/engines.mjs";
 import { Message, Status, FilesPane } from "./Chat.mjs";
 import { policy, exclude, tree } from "../core/project.mjs";
+import {authState,logoutProvider} from "../agents/auth-state.mjs";
 import { authenticate, hasRtk } from "../agents/setup.mjs";
-import { discard, paste, receive } from "../core/media.mjs";
+import { discard, paste, receive, desktopAttachment, pastedImage } from "../core/media.mjs";
 import {
   commands,
   settingsCommands,
@@ -61,6 +62,8 @@ import TextInput from "./Prompt.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { openSpecialists, resolveAgents, specialistMenu, parallelProfiles } from "./specialists.mjs";
+import {detectEditors} from "./editors.mjs";
+import { desktopModels,voiceOptions,setAgyContext,studioSnapshot, handleStudioAction } from "./studio.mjs";
 import { openProject } from "../core/store.mjs";
 import path from "node:path";
 
@@ -79,10 +82,14 @@ import {
 process.umask(0o077);
 const { db, save, savePreferences, refreshFlows } = openProject();
 const library = openSpecialists();
-if (!process.env.TRIA_IDE && db.editor) process.env.TRIA_IDE = db.editor;
+if (!process.env.TRIA_IDE && db.editor && detectEditors().includes(db.editor)) process.env.TRIA_IDE = db.editor;
 let activated = null;
 let handoffError = "";
 let session = { turns: [], notes: "" };
+const attachmentIds=new WeakMap();
+function attachmentId(item){if(!attachmentIds.has(item))attachmentIds.set(item,crypto.randomUUID());return attachmentIds.get(item)}
+const enterWorkspace=process.argv[2]==="--desktop-worker" && process.argv[3]==="--local-chat" ? localWorkspaces():null;
+enterWorkspace?.(session);
 let controller,
   seq = 0,
   pending;
@@ -154,7 +161,7 @@ function historyOf(chat) {
   );
 }
 import {toolNames,toolItems} from "../core/commands.mjs";
-import {desktopBridge,openTerminal} from "./desktop.mjs";
+import {desktopBridge,openTerminal,localWorkspaces,revealChatFolder} from "./desktop.mjs";
 function App({desktop}) {
   const app = useApp();
   function startNative(request) {
@@ -431,6 +438,7 @@ function App({desktop}) {
     setFileIdx((i) => reset ? 0 : Math.min(i, Math.max(0, next.length - 1)));
   }
   function switchChat(chat = { turns: [], notes: "" }) {
+    enterWorkspace?.(chat);
     session = chat;
     refreshTouched(true);
     setScrollOffset(0);
@@ -466,15 +474,17 @@ function App({desktop}) {
     summary = "",
     attachments = [],
   ) => {
+    if(desktop && ["Model","Mode","Fresh chat"].includes(title)){redraw(n=>n+1);return}
+    if(desktop && ["Model discovery","Effort","Claude Code","Unavailable","Editor","Fonts","Dictation","Whisper","Settings saved","Permissions","Native CLI","Terminal"].includes(title))return desktop.notice(body);
     write((l) => [
       ...l,
       { id: ++seq, title, body, rich, steps, summary, attachments },
     ]);
     setScrollOffset(0);
   };
-  const pick = (title, items, choose) => {
+  const pick = (title, items, choose, active) => {
     index(0);
-    show({ title, items, choose });
+    show({ title, items, choose, active });
   };
   const dialogs = React.useRef([]);
   function ask(spec) {
@@ -656,19 +666,8 @@ function App({desktop}) {
     return "";
   }
   function voiceMenu(arg = "") {
-    const choices = [
-      { id: "en", label: "Whisper · English", engine: "whisper" },
-      { id: "am", label: "Whisper · አማርኛ (Amharic)", engine: "whisper" },
-      ...(process.platform==="darwin"?[{ id: "apple", label: "Apple · Mac system language", engine: "apple" }]:[]),
-    ];
-    const selected =
-      process.platform==="darwin" && db.voiceEngine === "apple"
-        ? "apple"
-        : db.voiceLanguage ||
-          process.env.TRIA_WHISPER_LANGUAGE ||
-          (whisperConfig() || process.platform!=="darwin" ? "en" : "apple");
-    const available = (choice) =>
-      choice.engine === "apple" || !!whisperConfig(choice.id);
+    const {choices,selected}=voiceOptions(db);
+    const available=choice=>choice.available;
     const apply = (choice) => {
       if (!choice)
         return add("Dictation", "Choose "+choices.map(c=>"/voice "+c.id).join(" or "));
@@ -985,9 +984,10 @@ function App({desktop}) {
           (installed.includes(a) ? "" : "  ·  missing"),
       ),
       (_, i) => switchTo(agents[i]),
+      agents.indexOf(agent),
     );
   }
-  async function submit(raw, keep = false, queued = false, resumeIndex) {
+  async function submit(raw, keep = false, queued = false, resumeIndex, revertPath) {
     const access = queuedAccess(selectedAccess, queued);
     const input = raw.trim();
     const files = queued ? [] : attachedFiles;
@@ -1088,8 +1088,7 @@ function App({desktop}) {
         const pick=await ask({title:"Antigravity · "+(db.leanAgy?"Minimal":"Native"),details:"Minimal asks agy ACP to disable default customizations. It cannot remove all provider instructions, tool context or project rules. Change starts a fresh agy thread. /clear also clears Tria chat history.",items:["Keep current","Minimal · disable defaults","Native · use agy defaults"]});
         if(!pick)return;
         if(Boolean(db.leanAgy)!==(pick===1)) {
-          db.leanAgy=pick===1;
-          for(const key of Object.keys(session.native||{}))if(key.startsWith('["agy",'))delete session.native[key];
+          setAgyContext(db,session,pick===1);
           safeSave();
         }
         return add("Antigravity",db.leanAgy?"Minimal · default customizations disabled for ACP":"Native defaults");
@@ -1156,16 +1155,7 @@ function App({desktop}) {
         return add("Update", await updateInstall(arg, ask));
       }
       if (cmd === "/editor") {
-        const choices = [
-          "auto",
-          "system",
-          "code",
-          "cursor",
-          "zed",
-          "idea",
-          "webstorm",
-          "xcode",
-        ];
+        const choices=detectEditors();
         const apply = (name) => {
           if (!choices.includes(name)) return add("Editor", choices.join(", "));
           if (name === "auto") {
@@ -1203,7 +1193,7 @@ function App({desktop}) {
       if (cmd === "/undo") {
         if (access === "plan")
           throw Error("Leave Plan mode before restoring files.");
-        const message = await undo(session, ask);
+        const message = await undo(session, ask, revertPath);
         refreshTouched();
         return add("Undo", message);
       }
@@ -1293,6 +1283,7 @@ function App({desktop}) {
           agent + "   /   Permissions",
           names.map((k) => (k === access ? "● " : "  ") + modes[k]),
           (_, i) => apply(names[i]),
+          names.indexOf(access),
         );
       }
       if (cmd === "/native") {
@@ -1380,11 +1371,19 @@ function App({desktop}) {
       if (cmd === "/auth" || desktop && ["/agent","/workflow","/agents","/doctor"].includes(cmd)) refreshProviders();
       if (cmd === "/auth") {
         const names = Object.keys(providers);
-        const start = (a) => {
+        const start = async (a) => {
           if (!Object.hasOwn(providers, a))
             return add("Sign in", "Choose codex, claude, agy or gemini.");
           const { label, pkg, guide } = providers[a];
           if (installed.includes(a)) {
+            const account=await authState(a);
+            if(account.canLogout){
+              if(await ask({title:"Log out of "+label+"?",details:"This also signs out the native CLI on this computer.",items:["Cancel","Log out"],abortOnCancel:false})!==1)return;
+              const result=await logoutProvider(a);
+              return add(label,result.label);
+            }
+            if(account.status==="managed"||account.status==="in")return add(label,account.label+". Manage credentials in your provider settings.");
+            if(account.status==="unknown" && await ask({title:label+" · Status unavailable",details:"Open the native CLI to check your account or sign in?",items:["Cancel","Open native CLI"],abortOnCancel:false})!==1)return;
             return startNative(a);
           }
           if (!pkg)
@@ -1405,21 +1404,14 @@ function App({desktop}) {
             },
           );
         };
-        if (arg) return start(arg.toLowerCase());
-        return pick(
-          "Sign in · Gemini users exit the native CLI after login",
-          names.map(
-            (a) =>
-              providers[a].label +
-              "   ·   " +
-              (installed.includes(a)
-                ? "installed · sign in"
-                : providers[a].pkg
-                  ? "install & sign in"
-                  : "install guide"),
-          ),
-          (_, i) => start(names[i]),
-        );
+        if (arg) return await start(arg.toLowerCase());
+        const states=await Promise.all(names.map(a=>authState(a)));
+        const selected=await ask({
+          title:"Provider accounts",
+          items:names.map((a,i)=>providers[a].label+" · "+states[i].label+(states[i].canLogout?" · Log out…":states[i].status==="out"?" · Sign in…":"")),
+          abortOnCancel:false
+        });
+        return await start(names[selected]);
       }
       if (cmd === "/exit") return desktop ? desktop.close() : app.exit();
       if (cmd === "/help") return add("Commands", help);
@@ -1704,21 +1696,20 @@ function App({desktop}) {
         work("Reading models");
         let ids = [];
         try {
-          ids = await models(agent);
+          ids = await (desktop?desktopModels(agent):models(agent));
         } catch (e) {
           add("Model discovery", e.message.slice(0, 240));
         }
+        const modelsList=[...new Set(["default",db.choices[agent]||"default",...(db.recent[agent]||[]),...ids]),"Enter custom ID…"];
         return pick(
-          agent +
+          desktop ? "Model · "+agent : agent +
             "  ·  defaults, recent IDs & " +
             (["gemini", "claude", "free"].includes(agent)
               ? "configured models and aliases"
               : "CLI models"),
-          [
-            ...new Set(["default", ...(db.recent[agent] || []), ...ids]),
-            "Enter custom ID…",
-          ],
+          modelsList,
           (v) => (v.endsWith("…") ? set("/model ") : chooseModel(v)),
+          modelsList.indexOf(db.choices[agent]||"default"),
         );
       }
       if (
@@ -1819,6 +1810,7 @@ function App({desktop}) {
       }
       if (cmd === "/context") {
         if (arg) {
+          delete session.pins;
           session.notes = arg === "clear" ? "" : arg;
           safeSave();
         }
@@ -2195,6 +2187,7 @@ function App({desktop}) {
   }
   const start = Math.max(0, idx - 5);
   const [selection, selectCommand] = useState(0);
+  const lastStudioRef = React.useRef("");
   React.useLayoutEffect(() => {
     if (!desktop) return;
     if (draft) {
@@ -2205,9 +2198,29 @@ function App({desktop}) {
       );
       set("");
     }
+    const emitStudio = () => {
+      const snap = studioSnapshot({
+        db,
+        library,
+        agent,
+        access: selectedAccess,
+        session,
+        loadedSkills,
+        installed,
+        rtk,
+        permissionGuard,local: !!enterWorkspace,
+      });
+      const serialized = JSON.stringify(snap);
+      if (serialized !== lastStudioRef.current) {
+        lastStudioRef.current = serialized;
+        desktop.studio(snap);
+      }
+    };
+    emitStudio();
     desktop.publish(
       {
-        name: path.basename(process.cwd()),
+        local:!!enterWorkspace,
+        name: enterWorkspace?"Local chats":path.basename(process.cwd()),
         agent,
         model: db.choices[agent],
         effort: currentEffort,
@@ -2217,6 +2230,7 @@ function App({desktop}) {
         liveSteps,
         log,
         files: files.map(({ f }) => path.basename(f)),
+        attachments:files.map(item=>({id:attachmentId(item),type:item.type})),
         showFiles,
         changes: touchedFiles,
         queued: promptQueue.length,
@@ -2243,7 +2257,53 @@ function App({desktop}) {
           else menu.choose(menu.items[m.value], m.value);
           return;
         }
+        if(m.type==="voiceCancel"){recording.current?.cancel();return}
+        if(m.type==="studio"&&["attachments.add","attachments.preview"].includes(m.action)){
+          const reply=(ok,value)=>desktop.studioResult({id:m.id,ok,...(ok?{data:value}:{error:value})});
+          try{
+            if(m.action==="attachments.preview"){
+              const item=files.find(f=>attachmentId(f)===m.key);
+              if(!item?.type.startsWith("image/")||fs.lstatSync(item.f).isSymbolicLink())throw Error("Image unavailable.");
+              policy().assert(item.f);
+              if(fs.statSync(item.f).size>20*1024**2)throw Error("Image too large.");
+              return reply(true,"data:"+item.type+";base64,"+fs.readFileSync(item.f,"base64"));
+            }
+            if(busy||controller)throw Error("Wait for the current turn before attaching files.");
+            const paths=Array.isArray(m.paths)?m.paths:[];
+            const count=m.image?1:paths.length;
+            if(!count||files.length+count>4)throw Error("Choose up to four attachments per turn.");
+            const additions=m.image?[pastedImage(m.image)]:paths.map(desktopAttachment);
+            queue([...files,...additions]);return reply(true,null);
+          }catch(e){return reply(false,e.message)}
+        }
+        if (m.type === "studio") {
+          void handleStudioAction(m, {
+            permissionGuard,save,busy:!!(busy||controller||menu||dialog),
+            db,
+            library,
+            agent,
+            access: selectedAccess,
+            rtk,
+            loadedSkills,
+            installed,
+            session,
+            safeSave,
+            rememberChoice,
+            changeMode,
+            switchTo,
+            setAuto,
+            refreshFlows,
+            redraw,
+            emitResult: (payload) => desktop.studioResult(payload),
+            emitStudio: () => {
+              lastStudioRef.current = "";
+            },
+          });
+          return;
+        }
         if (dialog || menu) return;
+        if(m.type==="reveal" && enterWorkspace) void revealChatFolder().catch(e=>desktop.notice(e.message));
+        if(m.type==="revert" && !busy && !controller && typeof m.path==="string")void submit("/undo",false,false,undefined,m.path);
         if (m.type === "send" && typeof m.text === "string")
           void submit(m.text);
         if (m.type === "resume" && !busy && Number.isInteger(m.index))

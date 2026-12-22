@@ -1,4 +1,4 @@
-import { resolveTool } from "../core/process.mjs";
+import {editorTarget} from "./editors.mjs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
@@ -124,19 +124,7 @@ export async function openEditor(file) {
       : process.env.TERM_PROGRAM === "vscode"
         ? "code"
         : undefined);
-  const app = {
-    code: "Visual Studio Code",
-    cursor: "Cursor",
-    zed: "Zed",
-    idea: "IntelliJ IDEA",
-    webstorm: "WebStorm",
-    xcode: "Xcode",
-  }[editor];
-  const auto =
-    !editor && fs.existsSync("/Applications/Visual Studio Code.app")
-      ? "Visual Studio Code"
-      : null;
-  const target = app || auto;
+  const target = editorTarget(editor) || (!editor && process.platform==="darwin" ? editorTarget("code") : undefined);
   const launcherExt =
     /\.(?:command|terminal|app|action|sh|bash|zsh|fish|tool|workflow|scpt|applescript|webloc|inetloc|fileloc|pkg|dmg|mpkg|desktop|AppImage|run)$/i;
   if (!target && launcherExt.test(absolute))
@@ -144,23 +132,7 @@ export async function openEditor(file) {
       "Refusing to launch executable file without an editor: " + absolute,
     );
   if (process.platform === "win32") {
-    let bin = app && editor !== "xcode" && resolveTool(editor)?.[0];
-    if (!bin && ["code", "cursor"].includes(editor)) {
-      const exe = editor === "code" ? "Code.exe" : "Cursor.exe";
-      const folder = editor === "code" ? "Microsoft VS Code" : "Cursor";
-      const dirs = [
-        path.join(process.env.LOCALAPPDATA, "Programs", folder),
-        path.join(process.env.ProgramFiles, folder),
-        ...(process.env.PATH || "")
-          .split(";")
-          .filter(
-            (d) =>
-              path.isAbsolute(d) && path.basename(d).toLowerCase() === "bin",
-          )
-          .map((d) => path.dirname(d)),
-      ];
-      bin = dirs.map((d) => path.join(d, exe)).find((f) => fs.existsSync(f));
-    }
+    const bin = target;
     const { spawn } = await import("node:child_process");
     const child = spawn(
       bin || path.join(process.env.SystemRoot, "System32", "notepad.exe"),
@@ -174,13 +146,13 @@ export async function openEditor(file) {
     child.unref();
     return;
   }
-  if (process.platform === "darwin")
+  if (process.platform === "darwin" && (!target||target.endsWith(".app")))
     await promisify(execFile)(
       "open",
       target ? ["-a", target, absolute] : [absolute],
     );
   else
-    await promisify(execFile)(app && editor !== "xcode" ? editor : "xdg-open", [
+    await promisify(execFile)(target || "xdg-open", [
       absolute,
     ]);
 }

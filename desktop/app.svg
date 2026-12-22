@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-10 -23 84 84"><rect x="-10" y="-23" width="84" height="84" rx="19" fill="#19191b"/><g fill="#86e9ad"><path d="M1 35 29 3Q31 0 33 4C39 14 12 19 10 35Z"/><path d="M14 35C16 23 35 20 37 9L43 17C44 22 29 24 28 35Z"/><path d="M32 35C34 26 45 25 47 18Q48 16 50 19L63 35Z"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="-36 -98 500 500"><rect x="-36" y="-98" width="500" height="500" rx="108" fill="#121316"/>
+<defs><linearGradient id="ridge" x2="0" y2="1"><stop stop-color="#8cedb5"/><stop offset="1" stop-color="#82ecac"/></linearGradient></defs>
+<g fill="url(#ridge)">
+<path d="M26 249C75 189 127 126 192 60C198 54 204 52 213 55C237 74 219 102 188 129C154 159 84 194 71 249Z"/>
+<path d="M213 55Q217 56 220 60C237 89 261 117 266 143C272 173 204 197 185 249H103C110 200 185 169 218 126C237 102 238 80 213 55Z"/>
+<path d="M248 106C272 147 285 157 311 145Q335 135 348 156C369 186 388 222 402 249H211C226 211 278 188 276 159Q276 144 248 106Z"/>
+</g></svg>

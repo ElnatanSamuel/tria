@@ -127,24 +127,27 @@ export async function specialistMenu({
     check(n);
     return n;
   };
+  const actions = [
+    "+ Create agent",
+    "Import agent…",
+    "Manage agents…",
+    ...(names.length >= 2 ? ["Compare two agents in Parallel…"] : []),
+  ];
   const index =
     arg === "new"
-      ? names.length
+      ? 0
       : await choose("Agents · choose a specialist", [
+          ...actions,
           ...names.map(label),
-          "+ Create agent",
-          "Import agent…",
-          "Manage agents…",
-          ...(names.length >= 2 ? ["Compare two agents in Parallel…"] : []),
         ]);
-  if (index < names.length) return "/" + names[index];
-  if (index === names.length + 3) {
+  if (index >= actions.length) return "/" + names[index - actions.length];
+  if (index === 3) {
     const first = names[await choose("First specialist", names.map(label))];
     const rest = names.filter((n) => n !== first);
     const second = rest[await choose("Second specialist", rest.map(label))];
     return "/parallel @" + first + " @" + second;
   }
-  if (index === names.length + 1) {
+  if (index === 1) {
     const raw = readDoc(await text("Agent JSON file path"), 128000);
     const { name, steps } = parseWorkflowImport(raw, agents);
     check(name);
@@ -164,7 +167,7 @@ export async function specialistMenu({
   let name,
     step,
     existing = false;
-  if (index === names.length) {
+  if (index === 0) {
     name = await nameFor();
     step = {
       instruction: await text("What should /" + name + " do?"),

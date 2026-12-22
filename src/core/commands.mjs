@@ -44,7 +44,7 @@ export const commands = {
 export const settingsCommands = {
   mode: "Select permission mode",
   permissions: "View or revoke saved approvals",
-  auth: "Sign in with a native CLI",
+  auth: "Check provider accounts, sign in or log out",
   improve: "Prompt improvement · experimental",
   rtk: "View command savings",
   fonts: "Set up Ethiopic fonts for Amharic",

@@ -6,9 +6,13 @@ const cache = new Map();
 async function cached(key, load) {
   const item = cache.get(key);
   if (item && Date.now() - item.at < 120000) return item.value;
-  const value = await load();
-  cache.set(key, { at: Date.now(), value });
-  return value;
+  const value=load();
+  cache.set(key,{at:Date.now(),value});
+  try{return await value}
+  catch(error){
+    if(cache.get(key)?.value===value)cache.delete(key);
+    throw error;
+  }
 }
 export const codexModels = () =>
   cached("codex", async () => (await account("model/list")).data);

@@ -15,6 +15,15 @@ const extras =
         "/usr/local/bin",
         "/usr/bin",
         "/bin",
+        path.join(os.homedir(), ".cargo/bin"),
+        path.join(os.homedir(), ".npm-global/bin"),
+        ...(process.platform === "darwin"
+          ? [
+              "/Applications/Codex.app/Contents/Resources",
+              "/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS",
+              "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS",
+            ]
+          : []),
       ];
 process.env.PATH = [...new Set([...dirs, ...extras])].join(path.delimiter);
 if (process.argv[2] === "--demo") await import("./demo.mjs");

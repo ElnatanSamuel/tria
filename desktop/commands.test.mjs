@@ -34,14 +34,18 @@ test(
       });
     `,
     );
+    const local = path.join(dir, "Local chats");
+    fs.mkdirSync(local);
     const proc = spawn(
       process.env.TRIA_NODE || process.execPath,
       [
         process.env.TRIA_WORKER ||
           fileURLToPath(new URL("./worker.mjs", import.meta.url)),
+        "--desktop-worker",
+        "--local-chat",
       ],
       {
-        cwd: dir,
+        cwd: local,
         env: {
           ...process.env,
           HOME: dir,
@@ -69,6 +73,7 @@ test(
         assert.ok(!line.done, "Worker ended");
         const state = JSON.parse(line.value);
         if (state.type === "error") throw Error(state.text);
+        if (state.type === "notice" && check({...snapshot, notice:state.text})) return {...snapshot, notice:state.text};
         if (["state", "progress"].includes(state.type)) {
           snapshot = { ...snapshot, ...state };
           if (check(snapshot)) return snapshot;
@@ -78,7 +83,10 @@ test(
     const cmd = (text) => send({ type: "send", text });
     const ask = async () => (await wait((s) => s.question)).question;
     const pick = (q, value) => send({ type: "answer", id: q.id, value });
-    assert.equal((await wait(() => true)).mode, "manual");
+    const initial = await wait(() => true);
+    assert.equal(initial.mode, "manual");
+    assert.equal(initial.local, true);
+    const [first] = fs.readdirSync(path.join(dir, "Chat files"));
     cmd("/settings");
     let q = await ask();
     for (const key of Object.keys(settingsCommands))
@@ -94,11 +102,8 @@ test(
     assert.match(improve.title, /Prompt improvement/);
     pick(q, 3);
     pick(improve, 1);
-    assert.match(
-      (await wait((s) => s.log.at(-1)?.title === "Settings saved")).log.at(-1)
-        .body,
-      /off/i,
-    );
+    const savedSetting = await wait((s) => /off/i.test(s.notice || ""));
+    assert.ok(!savedSetting.log.some(entry=>entry.title==="Settings saved"));
     cmd("/workflow");
     q = await ask();
     assert.match(q.title, /Workflows/);
@@ -143,7 +148,10 @@ test(
         !s.busy && s.log.some((entry) => entry.body === "Fixture completed"),
     );
     cmd("/clear");
-    const cleared = await wait((s) => s.log.at(-1)?.title === "Fresh chat");
+    const cleared = await wait((s) => !s.log.length && s.current === -1);
+    const folders = fs.readdirSync(path.join(dir, "Chat files"));
+    assert.equal(folders.length, 2);
+    assert.ok(folders.includes(first));
     assert.equal(cleared.current, -1);
     assert.equal(cleared.changes.length, 0);
     send({ type: "resume", index: 0 });
@@ -152,3 +160,26 @@ test(
     );
   },
 );
+
+test("RTK detection checks each provider's own hook and respects custom homes", async t => {
+  const {rtkConnections} = await import("../src/ui/rtk-status.mjs");
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),"tria-rtk-"));
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+  const env={CODEX_HOME:path.join(home,"custom")};
+  function hook(file,command,event="PreToolUse",disabled=false){
+    const dest=path.join(home,file);
+    fs.mkdirSync(path.dirname(dest),{recursive:true});
+    fs.writeFileSync(dest,JSON.stringify({disableAllHooks:disabled,hooks:{[event]:[{hooks:[{command}]}]}}));
+  }
+  hook("custom/hooks.json","rtk hook codex");
+  hook(".claude/settings.json","rtk hook claude");
+  const agyFile=".gemini/config/plugins/rtk/hooks.json";
+  hook(agyFile,"rtk hook antigravity");
+  const nested=JSON.parse(fs.readFileSync(path.join(home,agyFile))).hooks;
+  fs.writeFileSync(path.join(home,agyFile),JSON.stringify({"rtk-rewrite":{enabled:true,...nested}}));
+  hook(".gemini/settings.json","/test/rtk-hook-gemini.sh","BeforeTool");
+  assert.deepEqual(rtkConnections(home,env),["codex","claude","agy","gemini"]);
+  hook(".claude/settings.json","rtk hook claude","PreToolUse",true);
+  hook(".gemini/config/plugins/rtk/hooks.json","rtk hook claude");
+  assert.deepEqual(rtkConnections(home,{}),["gemini"]);
+});

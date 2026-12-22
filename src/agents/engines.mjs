@@ -35,14 +35,14 @@ export const exec = async (a, args, raw = false, signal, cwd) => {
   ).stdout;
   return raw ? output : output.trim();
 };
+export async function quotaData(a,signal){
+  if(a==="codex")return account("account/rateLimits/read",signal);
+  if(a==="agy")return JSON.parse(await exec(a,["usage","--json"],false,signal,os.tmpdir()));
+  throw Error("Account limits are not available for this provider.");
+}
 export async function limits(a, signal, width) {
   if (a === "free") return "Check the Custom Gateway dashboard for quota.";
-  if (a === "agy") {
-    const data = JSON.parse(await exec(a, ["usage", "--json"], false, signal));
-    return quotaReport(a, data, width);
-  }
-  if (a === "codex")
-    return quotaReport(a, await account("account/rateLimits/read", signal), width);
+  if(a==="agy"||a==="codex")return quotaReport(a,await quotaData(a,signal),width);
   return a === "claude"
     ? "Check /usage in Claude Code for account limits."
     : "Check /stats in Gemini CLI for account limits.";
@@ -322,16 +322,12 @@ export function run(
   }
 
   return new Promise((resolve, reject) => {
-    const {child:p}=guardedSpawn(a==="free"?"claude":a,args,options?.mode,{cwd:options?.cwd,env:envFor(a)});
-    const finishChanges =
-      options?.onStep && options.mode !== "plan"
-        ? watchChanges((step) => recordStep(step), { cwd: options?.cwd })
-        : undefined;
     let text = "",
       activity = "",
       err = "",
       failure = "",
       usage,
+      claudeWindow,
       actual = model,
       partial = false;
     let replyStart = 0;
@@ -364,6 +360,17 @@ export function run(
       activity = step.title + (step.detail ? " " + step.detail : "");
       options?.onStep?.(step);
     };
+    // Record the initial files before a fast CLI can change them.
+    const finishChanges = options?.onStep && options.mode !== "plan"
+      ? watchChanges(recordStep, { cwd: options?.cwd })
+      : undefined;
+    let p;
+    try {
+      ({child:p}=guardedSpawn(a==="free"?"claude":a,args,options?.mode,{cwd:options?.cwd,env:envFor(a)}));
+    } catch(error){
+      finishChanges?.();
+      throw error;
+    }
     const stop = () => stopGroup(p);
     signal.addEventListener("abort", stop, { once: true });
     p.on("error", (e) => {
@@ -431,6 +438,11 @@ export function run(
           recordStep(toolStep("edit", { path: c.path }));
       if (t === "item.completed" && o.item?.type === "agent_message")
         text += o.item.text + "\n";
+      if(a==="claude" && t==="rate_limit_event" && o.rate_limit_info){
+        const {rateLimitType,utilization,resetsAt,status}=o.rate_limit_info;
+        if(typeof rateLimitType==="string" && Number.isFinite(resetsAt))
+          claudeWindow={rateLimitType,utilization,status,resetsAt};
+      }
       if (t === "turn.completed") usage = o.usage;
       if (t === "turn.failed" || t === "error")
         failure =
@@ -544,6 +556,7 @@ export function run(
         finishChanges?.();
         const r = a === "agy" ? o.result : o;
         usage = r?.usage || r?.stats;
+        if(a==="claude" && claudeWindow)usage={...usage,claudeWindow};
         if (r?.conversation_id) nativeId = r.conversation_id;
         if (r?.is_error || r?.status === "ERROR" || r?.status === "error")
           failure = r.error?.message || r.error || r.result || "Agent failed";
