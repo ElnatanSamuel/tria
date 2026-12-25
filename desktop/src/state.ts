@@ -22,6 +22,11 @@ export type Change = {
   diff?: string;
   added?: number;
   removed?: number;
+  task?: string;
+  verify?: "passed" | "failed" | "stale" | "cancelled";
+  secrets?: { label: string; preview: string }[];
+  imageBefore?: string;
+  imageAfter?: string;
 };
 export type State = {
   local?: boolean;
@@ -42,6 +47,9 @@ export type State = {
   files: string[];
   attachments?:{id:string;type:string}[];
   sessions: string[];
+  sentHistory?: string[];
+  currentKey?: string;
+  sessionKeys?: string[];
   sessionMeta?: { a: string; model: string }[];
   current: number;
   extras: string[];
@@ -69,7 +77,8 @@ export type Message =
   | ({ type: "progress" } & Omit<State, "log" | "changes">)
   | ({ type: "state" } & State)
   | { type: "draft" | "error"; text: string }
-  | { type: "offline" | "toggleFiles" | "close" }
+  | { type: "offline"; detail?: string }
+  | { type: "toggleFiles" | "close" }
   | { type: "ready"; name: string }
   | ({ type: "approval" } & Question)
   | { type: "stage"; title: string }

@@ -12,6 +12,39 @@ Tria’s clearest use case is finishing a task across several coding tools. A de
 
 This assessment draws on the implementation, [release notes](../RELEASE.md), [usage guide](usage.md), [testing notes](testing.md) and community discussions linked below. The discussions show recurring frustrations. They do not establish market size, adoption or willingness to pay. Scores and roadmap priorities are editorial judgments.
 
+## Beta update · December 2026
+
+**Build verification next.** A developer trying Tria should be able to open a repository, fix a failing test, see proof that the failure is gone and review the exact patch. Make this work with a single provider before asking users to design a workflow.
+
+### Progress since the original assessment
+
+| Area | Available in this build | Still missing |
+|---|---|---|
+| Getting started | [Desktop preview](../desktop/README.md), provider settings, model and effort pickers, local chats and working CLI shortcuts | A clean-machine test from install to first verified change on every supported OS |
+| Provider choice | [Direct API setup](../README.md#bring-your-own-api-key) accepts one Chat Completions endpoint per worker. The model can review supplied text and propose Manual edits. | Named profiles in OS credential storage, connection tests and capability detection. A text endpoint cannot inspect a repository by itself. |
+| Handoff and recovery | [Running record](../src/core/record.mjs), `/handoff`, bounded history, workflow deduplication and recovery when Antigravity reports a missing session before sending | Editable transfer preview, exclusion of individual sections and evidence for unfinished checks |
+| Efficiency | In-memory project index, batched scans, compact handoffs and a prompt-size comparison in both usage views | Representative tool-heavy benchmarks, especially on large repositories. Change tracking is bounded to 3,000 entries and 8 MiB. |
+| Concurrent work | Background questions, independent desktop chats, draft restoration, and reviewed parallel patches | Make task ownership and conflicts obvious when two chats share one checkout |
+| Recovery | Session-scoped changes, in-memory selective undo and Git checkpoints | Restart-safe selective undo and a visible warning for incomplete coverage |
+
+The [live pilot](provider-benchmarks.md) measured 27.2% and 31.1% lower reported input on one test-log task with Codex and Antigravity respectively. Both answered correctly. The configured Claude gateway refused both requests. Speed varied. Use this example in a technical demo and keep typical savings unclaimed.
+
+### Developer research and implementation priorities
+
+The [2026 Stack Overflow survey](https://survey.stackoverflow.co/2026/ai/data) reports that 76% of respondents to the validation question run generated work locally, 64% compare it with existing code and 53% check tests or security. The [2025 survey](https://survey.stackoverflow.co/2025/ai) found 66% frustrated by nearly correct answers. This supports investing in quick, visible verification. Neither survey measures demand for Tria specifically.
+
+| Priority | Evidence and user need | Smallest useful implementation | Acceptance test |
+|---|---|---|---|
+| 1. Verify a fix | The surveys above suggest developers already spend time validating output. | Detect repository test scripts locally. Offer one approved command. Save its exit code, duration, tested revision and failure excerpts. Reuse the task runner and existing permission prompts. | A model saying “passed” cannot override a failed, cancelled or missing check. A later edit marks prior evidence stale. |
+| 2. Review and recover | [Developers on Hacker News](https://news.ycombinator.com/item?id=50408931) describe review overload as agents produce more patches. | Group the existing diff by task. Show checks beside changed files. Store changed hunks for opted-in restore points with a retention cap and content checks before restore. | After restarting, restore one file without overwriting a later unrelated edit or collecting ignored files. |
+| 3. Bring a provider | A [Codex feature request](https://github.com/openai/codex/issues/31083) describes self-hosted endpoints with incompatible protocols. [OpenCode's provider configuration](https://opencode.ai/docs/providers) illustrates the existing alternatives. | Start with the new URL, model and key form. Add a user-triggered test that distinguishes auth, billing, routing and format failures. Offer named connections through the OS credential store. | Connect without a native CLI, complete a review, revoke the connection and verify no key appears in logs, history or workflow exports. |
+| 4. Control handoff cost | A [Claude Code community benchmark](https://www.reddit.com/r/ClaudeCode/comments/1xuqnnc/i_tested_anthropics_one_agent_with_skills_beats_a/) reports a substantial overhead from subagents in one author's workloads. | Keep single-agent chat as the default. Add a local preview of the outgoing record, excerpts and attachments with byte counts. Let users remove optional sections. | A user can switch models after a limit with the failing test intact and omit an unrelated file. No summary model call is needed. |
+| 5. Reuse the result | A team needs evidence it can review without installing Tria. | Export a Markdown summary from saved check results and Git paths. Keep publishing to a remote service a separate action. | A teammate can rerun the exact command and locate the failing file without reading the conversation. |
+
+Forum posts illustrate individual experiences. Validate these priorities in five observed sessions on developers' own repositories. Record time to the first verified fix, repeated instructions during handoff, recovery failures and whether they return for another task within a week. Collect counts with consent and leave repository contents local.
+
+**Defer** a marketplace, more dashboards, browser automation and automatic multi-agent routing until verification and recovery work reliably. Give a single task one obvious next action, such as “Run failed test again”.
+
 ## 1. What developers are asking for
 
 | Frustration | Current fit | What Tria offers or still needs |
@@ -25,13 +58,13 @@ This assessment draws on the implementation, [release notes](../RELEASE.md), [us
 | Managing simultaneous tasks | Strong | Separate worktrees, dependency scheduling and patch review. |
 | Understanding consumption and limits | Strong where supported | Local usage reports plus live Codex and Antigravity quotas. |
 | Deciding whether an app is ready to ship | Gap | A repeatable release check should identify failures and unverified areas. |
-| Getting started without CLI experience | Gap | Setup, permissions and tool terminology require guidance. |
+| Getting started without CLI experience | Partial | The desktop preview offers setup and API entry. Measure first-run success. |
 
 ### Handoffs across providers
 
 A [Codex user on Reddit](https://www.reddit.com/r/codex/comments/1ujd16l/how_do_you_keep_flow_when_codex_hits_limits_and/) described the problem with asking an agent to summarize before switching. Once the limit hits, it may be too late to ask. A [Claude Code discussion](https://www.reddit.com/r/ClaudeCode/comments/1xfnlrb/claude_to_codex_and_back_again_while_working/) explored switching between Claude and Codex in one terminal.
 
-**Product implication:** Maintain a running task record that survives an unexpected stop. Let the user inspect what the next provider will receive.
+**Product implication:** Extend the current completed-turn record to preserve in-progress evidence during interruptions. Let users inspect the exact transfer.
 
 ### Regressions and trust
 
@@ -56,13 +89,13 @@ An [Ask HN discussion about parallel coding sessions](https://news.ycombinator.c
 | [Agent Deck](https://github.com/asheshgoplani/agent-deck) | Managing multiple AI coding sessions in one terminal |
 | [agentctl](https://github.com/leofmarciano/agentctl) | Moving a coding session between native Claude Code and Codex |
 | [CatchUp](https://github.com/wilbeibi/catchup) | Sharing context between coding agents |
-| [Tria](../README.md) | Switching native CLIs, sharing context, running conditional workflows and reviewing changes in one terminal |
+| [Tria](../README.md) | Native CLIs and compatible API models, shared context, conditional workflows and review in terminal or desktop |
 
 Several alternatives already handle switching or parallel sessions. Tria’s strongest pitch combines those capabilities with reusable specialists, per-stage model and effort choices, permission controls, and visibility into usage. A compelling demo should show one task moving through those steps.
 
-## 3. Product scorecard
+## 3. Original product scorecard
 
-These ratings describe the reviewed beta. They are subjective estimates, not user survey results.
+These ratings predate the desktop and API updates. Revisit them after the observed sessions above. They are subjective estimates, not user survey results.
 
 | Category | Score out of 10 |
 |---|---:|
@@ -196,7 +229,7 @@ Explain the scope of a session approval before the user grants it.
 
 The [prompt builder](../src/core/prompts.mjs) includes up to four recent relevant turns, with a 5,000-character limit on that history excerpt, alongside other recorded context. Long-running tasks can lose important decisions.
 
-Keep a structured record as work proceeds. Show the objective, completed work, open checks, constraints, changed files and transfer size. Let the user edit the transfer or continue without sharing context.
+Extend the existing structured record and handoff preview. Show the objective, completed work, open checks, constraints, changed files and transfer size. Let the user edit the transfer or continue without sharing context.
 
 ```text
 Claude Code → Codex
@@ -214,7 +247,7 @@ Changes    6 files · 184 additions · 32 deletions
 
 ### 6. Setup and diagnostics
 
-Use `/doctor` to show installed CLIs, sign-in status and any missing prerequisites. Keep one command interface. Show a suggested fix beside each failed check.
+Extend the existing `/doctor` checks with API endpoint diagnostics. Keep one command interface. Show a suggested fix beside each failed check.
 
 ### 7. Visual application previews
 
@@ -263,7 +296,7 @@ Start with people who already encounter rate limits, context loss and expensive 
 
 ## 9. Launch positioning
 
-### Your AI coding tools. One terminal.
+### One workspace, multiple coding agents, less wasted context.
 
 **Start with Claude. Continue with Codex. Review with Antigravity. Keep your context.**
 
@@ -291,10 +324,10 @@ These milestones are proposals, not release commitments.
 | Milestone | Focus |
 |---|---|
 | 0.8 beta | Stabilize authentication, preferences, permissions and terminal interaction. Recruit testers. |
-| 0.9 | Persistent restore points, evidence-based verification and permission explanations. |
-| 0.10 | Setup diagnostics, workflow presets and improved context handoff. |
+| 0.9 | Evidence-based verification, grouped review and restart-safe recovery. |
+| 0.10 | Named API profiles, setup diagnostics, editable handoffs and workflow presets. |
 | 1.0 | Release checks, browser verification and comprehensive cross-platform testing. |
-| Later | Evaluate a graphical interface, shared workflow marketplace and additional harnesses. |
+| Later | Evaluate shared workflows and additional API protocols based on beta usage. |
 
 ### What to validate during beta
 

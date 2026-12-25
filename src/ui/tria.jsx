@@ -2,7 +2,7 @@
 import { pasteBlock, display, expand } from "./pastes.mjs";
 import VoiceInput from "./VoiceInput.mjs";
 import { whisperConfig } from "./whisper.mjs";
-import { dictate, appendTranscript } from "./dictation.mjs";
+import { dictate, appendTranscript, recordAudioClip } from "./dictation.mjs";
 import { BackgroundTasks, commandRoute } from "../core/tasks.mjs";
 import { mcp, mcpArgs } from "../core/tools.mjs";
 import { selectEffort } from "./effort.mjs";
@@ -12,11 +12,35 @@ import { desktopText, desktopFile } from "../core/desktop.mjs";
 import { copyText, copyToClipboard, mouseMode, enterChat, leaveChat } from "./clipboard.mjs";
 import { doctor, testMcp, advice } from "../core/diagnostics.mjs";
 import { updateInstall } from "../core/update.mjs";
-import { beginChanges, sessionFiles, undo } from "../core/changes.mjs";
-import { formatRecord } from "../core/record.mjs";
+import { beginChanges, sessionFiles, undo, undoAll } from "../core/changes.mjs";
+import { detectChecks, runCheck, checkStatus, formatVerify, exportEvidence } from "../core/verify.mjs";
+import { isLocalPreviewUrl, startPreview, capturePreview, runE2E } from "../core/preview.mjs";
+import { listRestorePoints, diffRestoreFile, applyRestoreFile } from "../core/restore.mjs";
+import { formatRecord, previewHandoff } from "../core/record.mjs";
+import { getPreset } from "../core/presets.mjs";
+import {
+  listProfiles,
+  saveProfile,
+  deleteProfile,
+  getProfileSecret,
+} from "../core/keychain.mjs";
+import { configureApi } from "../agents/api.mjs";
+import {
+  getTemplate,
+  isLocalEndpoint,
+  PROVIDER_TEMPLATES,
+  validateBaseUrl,
+} from "../agents/registry.mjs";
+import { probeEndpoint } from "../core/diagnostics.mjs";
 import { createPermissionGuard } from "../agents/permissions.mjs";
 import { exportWorkflow, parseWorkflowImport } from "../core/flow-store.mjs";
 import { parallelMenu } from "./parallel.mjs";
+import { gitMenu } from "./git-menu.mjs";
+import { dbMenu } from "./db-menu.mjs";
+import { detectDeployTargets, gitCreatePr, gitPush, gitSafeCommit, gitStatusTree } from "../core/git-ops.mjs";
+import { connectDeployService, connectedDeployAccounts, recentDeployments, runDeploy } from "../core/deploy.mjs";
+import { classifyTaskScope } from "../core/task-scope.mjs";
+import { applyAutoRouting } from "../core/auto-model.mjs";
 import { runParallel } from "../core/parallel.mjs";
 import { selectionRows, clickedFile } from "./selection.mjs";
 import { existingFile, openEditor } from "./links.mjs";
@@ -24,6 +48,7 @@ import { workflowMenu, prepareFlow, validName } from "./workflows.mjs";
 import { transcript } from "./transcript.mjs";
 import { fileLink, linkMarkdown, styleLinks } from "./links.mjs";
 import { checkpoint } from "../core/checkpoint.mjs";
+import { argCommands } from "../core/commands.mjs";
 import {
   queuedAccess,
   savedAccess,
@@ -44,7 +69,7 @@ import { Message, Status, FilesPane } from "./Chat.mjs";
 import { policy, exclude, tree } from "../core/project.mjs";
 import {authState,logoutProvider} from "../agents/auth-state.mjs";
 import { authenticate, hasRtk } from "../agents/setup.mjs";
-import { discard, paste, receive, desktopAttachment, pastedImage } from "../core/media.mjs";
+import { MAX_ATTACHMENTS, discard, paste, receive, stageAttachment, desktopAttachment, pastedImage } from "../core/media.mjs";
 import {
   commands,
   settingsCommands,
@@ -80,12 +105,16 @@ import {
   exec,
 } from "../agents/engines.mjs";
 process.umask(0o077);
-const { db, save, savePreferences, refreshFlows } = openProject();
+const { db, save, savePreferences, refreshFlows, refreshSessions } = openProject();
 const library = openSpecialists();
 if (!process.env.TRIA_IDE && db.editor && detectEditors().includes(db.editor)) process.env.TRIA_IDE = db.editor;
 let activated = null;
 let handoffError = "";
 let session = { turns: [], notes: "" };
+// A stale menu index must never delete a different chat after navigation.
+function sessionKey(chat) {
+  return chat.triaId ||= crypto.randomUUID();
+}
 const attachmentIds=new WeakMap();
 function attachmentId(item){if(!attachmentIds.has(item))attachmentIds.set(item,crypto.randomUUID());return attachmentIds.get(item)}
 const enterWorkspace=process.argv[2]==="--desktop-worker" && process.argv[3]==="--local-chat" ? localWorkspaces():null;
@@ -107,6 +136,7 @@ function format(s) {
     return marked
       .lexer(safe(s))
       .map((t) => {
+        if (t.type === "code" && t.text.length > 8192) return "\n" + t.text + "\n";
         if (t.type === "code")
           return (
             "\n" +
@@ -144,6 +174,7 @@ const info = (t) =>
   (({
     claude: "Claude Code",
     free: "Custom Gateway",
+    api: "Chat Completions",
     codex: "Codex",
     agy: "Antigravity",
     gemini: "Gemini",
@@ -151,6 +182,26 @@ const info = (t) =>
   "  /  " +
   (t.model || "default") +
   effortLabel(t.effort);
+function replayChat(chat, append) {
+  let previous;
+  for (const t of chat.turns) {
+    if (
+      !previous ||
+      t.q !== previous.q ||
+      (!["code", "review"].includes(t.role) &&
+        previous.role !== "improve")
+    )
+      append("You", t.q);
+    previous = t;
+    append(
+      (t.workflowStep ? t.workflowStep + " · " : "") + info(t),
+      t.text,
+      true,
+      t.steps,
+      tokenLine(tokens(t.usage), true),
+    );
+  }
+}
 function historyOf(chat) {
   return (
     chat.inputs ||
@@ -160,7 +211,7 @@ function historyOf(chat) {
       .slice(-100)
   );
 }
-import {toolNames,toolItems} from "../core/commands.mjs";
+import {commandDraft, slashToken, toolNames,toolItems} from "../core/commands.mjs";
 import {desktopBridge,openTerminal,localWorkspaces,revealChatFolder} from "./desktop.mjs";
 function App({desktop}) {
   const app = useApp();
@@ -237,6 +288,39 @@ function App({desktop}) {
       }
     }
   }
+  async function toggleAudioRecord() {
+    if (recording.current) return recording.current.finish();
+    if (attachedFilesRef.current.length >= MAX_ATTACHMENTS) {
+      return add(
+        "Attachments",
+        `Up to ${MAX_ATTACHMENTS} files per turn. Clear files to start over.`,
+      );
+    }
+    let active;
+    try {
+      frame({ levels: [], partial: "", started: Date.now() });
+      voiceState("Preparing microphone");
+      active = recordAudioClip(voiceState, ({ level }) => {
+        if (recording.current !== active) return;
+        frame((f) => ({
+          ...f,
+          levels: level === undefined ? f.levels : [...f.levels.slice(-33), level],
+        }));
+      });
+      recording.current = active;
+      const wavPath = await active.result;
+      if (wavPath && recording.current === active) {
+        enqueue(receive(wavPath));
+      }
+    } catch (e) {
+      add("Recording", safe(e.message));
+    } finally {
+      if (recording.current === active || !active) {
+        recording.current = null;
+        voiceState("");
+      }
+    }
+  }
   const [, redraw] = useState(0);
   const [size, setSize] = useState(() => ({
     rows: process.stdout.rows || 24,
@@ -267,16 +351,36 @@ function App({desktop}) {
     ),
     [draft, set] = useState(""),
     [attachedFiles, queue] = useState([]),
+    attachedFilesRef = React.useRef([]),
     [menu, show] = useState(null),
     [idx, index] = useState(0),
     [busy, work] = useState(""),
     [expanded, setExpanded] = useState(false),
-    [live, stream] = useState(""),
+    [live, setLive] = useState(""),
     [liveSteps, setLiveSteps] = useState([]),
     [startedAt, setStartedAt] = useState(0),
     [tick, time] = useState(0),
     [auto, setAuto] = useState(db.audioRouting === true),
     [selectedAccess, setAccess] = useState(() => savedAccess(db, agent));
+  // Provider deltas are cumulative. Coalesce only the terminal preview.
+  // Clears are synchronous so a delayed frame cannot bleed into another step.
+  const liveFrame = React.useRef({ timer: null, value: "" });
+  useEffect(() => () => clearTimeout(liveFrame.current.timer), []);
+  function stream(value) {
+    const frame = liveFrame.current;
+    if (desktop || !value) {
+      clearTimeout(frame.timer);
+      frame.timer = null;
+      frame.value = "";
+      setLive(value);
+      return;
+    }
+    frame.value = value;
+    frame.timer ??= setTimeout(() => {
+      frame.timer = null;
+      setLive(frame.value);
+    }, value.length > 8192 ? 150 : 50);
+  }
   function safeSave() {
     try {
       save();
@@ -307,9 +411,45 @@ function App({desktop}) {
     setAccess(mode);
   }
   const files = attachedFiles;
+  attachedFilesRef.current = attachedFiles;
+  function setAttached(next) {
+    attachedFilesRef.current = next;
+    queue(next);
+  }
+  function clearPromptQueue() {
+    for (const item of promptQueueRef.current) discard(item.files);
+    updateQueue([]);
+  }
+  function injectMidTaskContext(text) {
+    const cleanText = String(text || "")
+      .trim()
+      .replace(/^(?:\+\+|\/inject\b)\s*/i, "")
+      .trim();
+    if (!cleanText) return;
+    const mc = activeMidContextRef.current;
+    if (mc && (busy || controller)) {
+      const staged = attachedFilesRef.current;
+      if (staged.length) {
+        if (!mc.supportsAudio && staged.some((item) => item.type?.startsWith("audio/"))) {
+          throw Error("Audio attachments require a Google CLI turn. Queue audio as a new turn instead.");
+        }
+        const g = policy();
+        for (const item of staged) g.assert(item.f);
+        mc.attachFiles?.(staged);
+        setAttached([]);
+      }
+      mc.inject(cleanText);
+      return add("Context added", cleanText);
+    }
+    session.pins = [...(Array.isArray(session.pins) ? session.pins : []), cleanText].slice(-5);
+    session.notes = session.pins.join("\n\n");
+    safeSave();
+    return add("Context pinned", `${cleanText} (will apply to your next message)`);
+  }
   const [sentHistory, remember] = useState(() => historyOf(session));
   const [promptQueue, setPromptQueue] = useState([]);
   const promptQueueRef = React.useRef([]);
+  const activeMidContextRef = React.useRef(null);
   const [background] = useState(() => new BackgroundTasks());
   const [paused, pause] = useState(false);
   useEffect(() => () => background.stopAll(), [background]);
@@ -332,7 +472,7 @@ function App({desktop}) {
       return;
     const [next, ...rest] = promptQueue;
     updateQueue(rest);
-    void submitRef.current(next, true, true);
+    void submitRef.current(next.text, true, next);
   }, [busy, menu, dialog, paused, promptQueue, voiceStatus]);
   function stopTurn(advance = false, owner = controller) {
     if (owner !== controller) return;
@@ -347,25 +487,34 @@ function App({desktop}) {
     owner.advance = advance;
     owner.abort();
   }
+  function queueLabel(item) {
+    return (item.files.length ? "[" + item.files.length + " attached] " : "") + item.text;
+  }
   function queueMenu() {
     const items = promptQueueRef.current;
     if (!items.length) return add("Queue", "No queued prompts.");
     pick(
       "Queued prompts",
-      [...items.map((v, i) => i + 1 + ". " + v), "Clear all queued"],
+      [...items.map((v, i) => i + 1 + ". " + queueLabel(v)), "Clear all queued"],
       (_, i) => {
         if (items !== promptQueueRef.current) return;
-        if (i === items.length) return updateQueue([]);
+        if (i === items.length) {
+          clearPromptQueue();
+          return;
+        }
         const remaining = items.filter((_, n) => n !== i);
         pick(
-          safe(items[i]).replace(/\s+/g, " ").slice(0, 60),
+          safe(queueLabel(items[i])).replace(/\s+/g, " ").slice(0, 60),
           [
             "Remove from queue",
             controller ? "Stop current & run this next" : "Run now",
           ],
           (_, choice) => {
             if (items !== promptQueueRef.current) return;
-            if (!choice) return updateQueue(remaining);
+            if (!choice) {
+              discard(items[i].files);
+              return updateQueue(remaining);
+            }
             updateQueue([items[i], ...remaining]);
             stopTurn(true);
           },
@@ -528,6 +677,8 @@ function App({desktop}) {
     return () => request.abort();
   }, [dialog?.key]);
   const switchTo = (a) => {
+    if (a === "api" && !installed.includes(a))
+      return add("Chat Completions",desktop ? "Connect in Settings → Providers." : "Launch tria --api to enter an endpoint, model and hidden key. Never paste a key in chat.");
     if (a === "free") {
       if (!gatewayConfigured())
         return add(
@@ -578,14 +729,15 @@ function App({desktop}) {
     }
   }, [busy]);
   function enqueue(item) {
-    if (files.length >= 4) {
+    const current = attachedFilesRef.current;
+    if (current.length >= MAX_ATTACHMENTS) {
       discard([item]);
       return add(
         "Attachments",
-        "Four files per turn. Clear files to start over.",
+        `Up to ${MAX_ATTACHMENTS} files per turn. Clear files to start over.`,
       );
     }
-    queue([...files, item]);
+    setAttached([...current, item]);
   }
   useEffect(() => {
     const inbox = process.env.TRIA_INBOX;
@@ -623,6 +775,11 @@ function App({desktop}) {
     line === "/"
       ? shortcuts
       : slashMatches(line, allCommands, [...flowNames, ...skillNames, ...Object.keys(specialists)]);
+  function completeCommand(name) {
+    selectCommand(0);
+    pasteUnits.current = [];
+    set(commandDraft(name));
+  }
   function actions() {
     const names = shortcuts;
     pick(
@@ -630,14 +787,15 @@ function App({desktop}) {
       names.map(
         (k) => ("/" + k).padEnd(15) + (commands[k] || "Saved workflow"),
       ),
-      (_, i) => void submitRef.current("/" + names[i], true),
+      (_, i) => completeCommand(names[i]),
     );
   }
   function removeFile(i) {
-    if (!files[i]) return;
-    const rest = files.filter((_, n) => n !== i);
-    if (!rest.some((item) => item.f === files[i].f)) discard([files[i]]);
-    queue(rest);
+    const current = attachedFilesRef.current;
+    if (!current[i]) return;
+    const rest = current.filter((_, n) => n !== i);
+    if (!rest.some((item) => item.f === current[i].f)) discard([current[i]]);
+    setAttached(rest);
   }
   function pasteText() {
     if (process.platform !== "darwin") return desktopText();
@@ -659,7 +817,7 @@ function App({desktop}) {
       add(
         "Clipboard",
         e.message.includes("Copy an image first")
-          ? "Copy an image or choose a file with Ctrl+A."
+          ? "No image on the clipboard. " + (process.platform === "darwin" ? "Use Ctrl+Cmd+Shift+4 to copy a screenshot, then Ctrl+V. " : "") + "Use Ctrl+A to choose a saved file."
           : e.message,
       );
     }
@@ -735,7 +893,7 @@ function App({desktop}) {
           title: "Image or audio file path",
           free: true,
         });
-        enqueue(attach(file));
+        enqueue(stageAttachment(file));
       } catch (e) {
         if (!e.message.startsWith("Cancelled")) add("Attachment", e.message);
       }
@@ -743,7 +901,7 @@ function App({desktop}) {
     }
     try {
       enqueue(
-        attach(
+        stageAttachment(
           execFileSync(
             "/usr/bin/osascript",
             [
@@ -800,9 +958,12 @@ function App({desktop}) {
           clearSelection();
           if (row === size.rows-1) return setScrollOffset(0);
           if (showFiles && col >= size.cols-paneWidth) {
-            if (row >= 1 && row <= Math.min(touchedFiles.length, Math.max(3, Math.floor(viewRows / 3)))) {
-              setFileIdx(row - 1);
-              const file = touchedFiles[row - 1].path;
+            const listRows = Math.min(touchedFiles.length || 1, Math.max(2, Math.min(6, Math.floor(viewRows / 4))));
+            const listStart = Math.max(0, Math.min(fileIdx - Math.floor(listRows / 2), Math.max(0, touchedFiles.length - listRows)));
+            if (row >= 1 && row <= listRows && touchedFiles[listStart + row - 1]) {
+              const idx = listStart + row - 1;
+              setFileIdx(idx);
+              const file = touchedFiles[idx].path;
               if (existingFile(file)) void openEditor(file).catch(e=>add("Editor",advice(e)));
               else add("Editor", "This session recorded " + file + ", but it is no longer on disk.");
             }
@@ -861,10 +1022,8 @@ function App({desktop}) {
         return;
       }
       if (
-        s === "\x1b[F" ||
-        s === "\x1b[4~" ||
-        s === "\x1b[1;5F" ||
-        k.end
+        !draft &&
+        (s === "\x1b[F" || s === "\x1b[4~" || s === "\x1b[1;5F" || k.end)
       ) {
         setScrollOffset(0);
         return;
@@ -923,6 +1082,8 @@ function App({desktop}) {
         }
         return;
       }
+      if (k.tab && !k.shift && suggestions.length)
+        return completeCommand(suggestions[active]);
       if (!k.shift && suggestions.length && (k.upArrow || k.downArrow)) {
         selectCommand((i) =>
           moveSelection(i, k.upArrow ? -1 : 1, suggestions.length),
@@ -930,28 +1091,33 @@ function App({desktop}) {
         return;
       }
       if (k.ctrl && s === "k") return taskMenu();
+      if (
+        (k.ctrl && s.toLowerCase() === "v") ||
+        ((k.super || k.meta) && s.toLowerCase() === "v") ||
+        s === "\x16" ||
+        /^(?:\x1b)?\[(?:(?:118|86);[59]u|27;[59];(?:118|86)~)$/.test(s)
+      ) {
+        pasteImage();
+        return;
+      }
+      if (k.backspace && !draft && files.length)
+        return removeFile(files.length - 1);
       if (busy || controller) {
         if (k.escape) stopTurn();
         if (k.tab) actions();
         return;
       }
-      if (k.ctrl && s === "a") return attachments();
-      if (k.backspace && !draft && files.length)
-        return removeFile(files.length - 1);
-      if ((k.ctrl && s.toLowerCase() === "v") || s === "\x16") {
-        pasteImage();
-        return;
-      }
-      if (k.ctrl && s === "e") {
+      if (k.ctrl && s === "a" && !draft) return attachments();
+      if (k.ctrl && s === "e" && !draft) {
         const last = [...log]
           .reverse()
           .flatMap((l) => [...(l.steps || [])].reverse())
           .find((s) => ["File changed", "Reading file"].includes(s.title));
-        void openEditor(
-          showFiles
-            ? touchedFiles[fileIdx]?.path
-            : files.at(-1)?.f || last?.detail,
-        ).catch((e) => add("Editor", advice(e)));
+        const target = showFiles
+          ? touchedFiles[fileIdx]?.path
+          : files.at(-1)?.f || last?.detail;
+        if (target)
+          void openEditor(target).catch((e) => add("Editor", advice(e)));
         return;
       }
       if ((k.ctrl && (s === "o" || s === "O")) || s === "\x0f") {
@@ -977,7 +1143,7 @@ function App({desktop}) {
   });
   function chooseAgent() {
     pick(
-      "Select coding CLI",
+      "Select provider",
       agents.map(
         (a) =>
           (a === "free" ? "Custom Gateway · experimental" : a) +
@@ -987,24 +1153,36 @@ function App({desktop}) {
       agents.indexOf(agent),
     );
   }
+  const attachmentPathRe =
+    /^(['"]?)(\/|~\/|\.\.?\/|[a-zA-Z]:[\\/]).+\.(png|jpe?g|gif|webp|mp3|wav|m4a|aac|flac|ogg)['"]?$/i;
   async function submit(raw, keep = false, queued = false, resumeIndex, revertPath) {
     const access = queuedAccess(selectedAccess, queued);
     const input = raw.trim();
-    const files = queued ? [] : attachedFiles;
+    const files = queued ? queued.files : attachedFiles;
     if ((menu && !keep) || dialog) return;
     if (!input || input === "/") {
       set("");
       return actions();
     }
+    if (input.startsWith("++")) {
+      const note = input.slice(2).trim();
+      if (!note) return;
+      if (!keep) set("");
+      return injectMidTaskContext(note);
+    }
     const cmd = input.split(/\s/)[0],
       arg = input.slice(cmd.length).trim();
-    const route = commandRoute(cmd, arg);
+    const route = attachmentPathRe.test(input) ? "immediate" : commandRoute(cmd, arg);
     if ((busy || controller) && route === "turn") {
-      updateQueue([...promptQueueRef.current, input]);
+      // Bind each attachment to its own queued message, never the active turn.
+      const pendingFiles = files;
+      updateQueue([...promptQueueRef.current, {text:input, files:pendingFiles}]);
+      if (pendingFiles.length) setAttached([]);
       if (!keep) set("");
       return;
     }
     if (!keep) set("");
+    if (cmd === "/paste") return pasteImage();
     if (route === "background")
       return background.run(
         cmd,
@@ -1093,8 +1271,13 @@ function App({desktop}) {
         }
         return add("Antigravity",db.leanAgy?"Minimal · default customizations disabled for ACP":"Native defaults");
       }
+      if (cmd === "/record") return void toggleAudioRecord();
       if (cmd === "/tasks") return taskMenu();
       if (cmd === "/queue") return queueMenu();
+      if (cmd === "/inject") {
+        if (!arg) return set("/inject ");
+        return injectMidTaskContext(arg);
+      }
       if (cmd === "/next" || cmd === "/stop") return stopTurn(cmd === "/next");
       if (cmd === "/permissions") {
         const { session: sessRules, always } = permissionGuard.list();
@@ -1118,14 +1301,48 @@ function App({desktop}) {
         );
       }
       if (cmd === "/handoff") {
-        const block = formatRecord(session.record, session.notes);
+        const exclude = Array.isArray(session.handoffExclude)
+          ? session.handoffExclude
+          : [];
+        if (arg === "edit") {
+          const all = previewHandoff(session.record, session.notes);
+          if (!all.sections.length)
+            return add("Handoff", "No project record sections to toggle yet.");
+          const items = [
+            ...all.sections.map(
+              (s) => `${exclude.includes(s.id) ? "○" : "✓"} ${s.label} (${s.bytes} B)`,
+            ),
+            "Done",
+          ];
+          const picked = await ask({
+            title: "Toggle handoff sections",
+            items,
+          });
+          if (typeof picked === "number" && all.sections[picked]) {
+            const id = all.sections[picked].id;
+            session.handoffExclude = exclude.includes(id)
+              ? exclude.filter((x) => x !== id)
+              : [...exclude, id];
+            safeSave();
+          }
+        }
+        const activeExclude = Array.isArray(session.handoffExclude)
+          ? session.handoffExclude
+          : [];
+        const preview = previewHandoff(session.record, session.notes, activeExclude);
         const turns = (session.turns || [])
           .filter((t) => !["improve", "plan"].includes(t.role))
           .slice(-4).length;
+        const breakdown = preview.sections.length
+          ? preview.sections.map((s) => `${s.label} (${s.bytes} B)`).join(" · ")
+          : "empty";
         return add(
           "Handoff context → " + agent,
-          (block || "No project record yet. Send a message first.") +
-            `\n\nRecent turns included: ${turns}` +
+          (preview.text || "No project record yet. Send a message first.") +
+            `\n\nTransfer size: ${preview.totalBytes} bytes · ${breakdown}` +
+            (activeExclude.length ? `\nExcluded: ${activeExclude.join(", ")}` : "") +
+            `\nRecent turns included: ${turns}` +
+            `\nTip: /handoff edit to toggle sections.` +
             (files.length ? `\nAttachments: ${files.map((f) => path.basename(f.f)).join(", ")}` : ""),
         );
       }
@@ -1190,6 +1407,203 @@ function App({desktop}) {
             : "No recorded changes.",
         );
       }
+      if (cmd === "/api") {
+        const [sub, ...rest] = arg.split(/\s+/).filter(Boolean);
+        if (!sub || sub === "list") {
+          const profiles = listProfiles();
+          const tpls = PROVIDER_TEMPLATES.filter((t) => t.adapter !== "cli")
+            .map((t) => t.id)
+            .join(", ");
+          return add(
+            "API profiles",
+            (profiles.length
+              ? profiles.map((p) => `${p.name} · ${p.baseUrl}${p.model ? " · " + p.model : ""}`).join("\n")
+              : "No named API profiles yet.") +
+              `\n\nTemplates: ${tpls}\nUsage: /api add <template> <name> [baseUrl] [model] · /api test <name> · /api remove <name>`,
+          );
+        }
+        if (sub === "add") {
+          const [tplId, name, url, model = ""] = rest;
+          const tpl = getTemplate(tplId);
+          if (!tpl && !url)
+            throw Error("Usage: /api add <template> <name> [baseUrl] [model]");
+          const targetUrl = validateBaseUrl(url || tpl.baseUrl, {
+            requireAuth: (tpl?.auth || "api-key") !== "none",
+            localOnly: Boolean(db.localOnly),
+          });
+          const saved = saveProfile({
+            name: name || tplId,
+            template: tpl?.id || "",
+            baseUrl: targetUrl,
+            model,
+            auth: tpl?.auth || "api-key",
+            keyEnv: tpl?.keyEnv || "",
+          });
+          return add("API profile saved", `${saved.name} · ${saved.baseUrl}`);
+        }
+        if (sub === "remove") {
+          if (!rest[0]) throw Error("Usage: /api remove <name>");
+          deleteProfile(rest[0]);
+          return add("API profile removed", rest[0]);
+        }
+        if (sub === "test") {
+          const p = listProfiles().find((x) => x.name === rest[0]);
+          if (!p) throw Error("Profile not found: " + (rest[0] || ""));
+          validateBaseUrl(p.baseUrl, {
+            requireAuth: p.auth !== "none",
+            localOnly: Boolean(db.localOnly),
+          });
+          let apiKey = (p.keyEnv ? process.env[p.keyEnv] : "") || "";
+          if (!apiKey && p.auth !== "none") {
+            try { apiKey = getProfileSecret(p.name); } catch {}
+          }
+          const res = await probeEndpoint({ baseUrl: p.baseUrl, apiKey, model: p.model });
+          return add("API test · " + p.name, `${res.ok ? "✓" : "✗"} [${res.kind}] ${res.message}`);
+        }
+        throw Error("Unknown /api command. Try: list, add, test, remove.");
+      }
+      if (cmd === "/preview") {
+        if (!arg) return add("Preview", "Usage: /preview http://localhost:PORT OR /preview <dev command>");
+        const out = path.join(os.tmpdir(), `tria-preview-${Date.now()}.png`);
+        const shotNote = (shotPath, label, errors) => {
+          let img = "";
+          try {
+            const buf = fs.readFileSync(shotPath);
+            if (buf.length <= 2 * 1024 * 1024)
+              img = `\n\n![Preview](data:image/png;base64,${buf.toString("base64")})`;
+          } catch {}
+          return `${label}${errors.length ? `\nPage errors:\n${errors.join("\n")}` : ""}${img}`;
+        };
+        if (arg === "e2e" || arg.startsWith("e2e ")) {
+          const rest = arg.slice(3).trim();
+          const parts = rest.split(/\s+/);
+          const target = parts[0] || "";
+          const specArg = parts[1] || (fs.existsSync("tria-e2e.json") ? "tria-e2e.json" : "");
+          if (!target)
+            throw Error("Use /preview e2e <http://localhost:PORT | dev-command> [spec.json]");
+          let e2eSteps = [];
+          if (specArg) {
+            const parsed = JSON.parse(readDoc(specArg, 64000));
+            e2eSteps = Array.isArray(parsed) ? parsed : parsed?.steps || [];
+          }
+          const report = async (res) => {
+            if (res.screenshotPath && fs.existsSync(res.screenshotPath))
+              enqueue(stageAttachment(res.screenshotPath));
+            const links = [
+              res.screenshotPath ? `![E2E Final](${res.screenshotPath})` : "",
+              res.videoPath ? `[E2E Recording](${res.videoPath})` : "",
+            ].filter(Boolean);
+            const summary = [
+              `${res.ok ? "Passed" : "Issues found"} · ${res.url}`,
+              `Steps: ${res.steps.length} · Page errors: ${res.pageErrors.length} · Console errors: ${res.consoleErrors.length} · HTTP >=400: ${res.failedRequests.length}`,
+              ...links,
+            ].join("\n");
+            return add("Preview E2E", summary, true);
+          };
+          if (isLocalPreviewUrl(target)) {
+            return report(await runE2E(target, e2eSteps, { recordVideo: true }));
+          }
+          const srv = startPreview(target, { cwd: process.cwd(), port: "auto" });
+          try {
+            const { url } = await srv.ready;
+            return report(await runE2E(url, e2eSteps, { recordVideo: true }));
+          } finally {
+            srv.stop();
+          }
+        }
+        if (isLocalPreviewUrl(arg)) {
+          const shot = await capturePreview(arg, out);
+          enqueue(receive(shot.path));
+          return add("Preview", shotNote(shot.path, `Captured ${arg}`, shot.errors));
+        }
+        const srv = startPreview(arg, { cwd: process.cwd() });
+        try {
+          const { url } = await srv.ready;
+          const shot = await capturePreview(url, out);
+          enqueue(receive(shot.path));
+          return add("Preview", shotNote(shot.path, `Captured ${url} (server stopped)`, shot.errors));
+        } finally {
+          srv.stop();
+        }
+      }
+      if (cmd === "/verify") {
+        const checks = detectChecks(process.cwd());
+        if (!arg && !checks.length)
+          return add("Verify", "No test, typecheck, lint, or build scripts detected. Pass a command: /verify <cmd>.");
+        let command = arg;
+        if (!command) {
+          if (checks.length === 1) command = checks[0].command;
+          else {
+            const picked = await ask({
+              title: "Choose verification check",
+              items: checks.map((c) => `${c.label} · ${c.command}`),
+            });
+            if (typeof picked !== "number" || !checks[picked]) return;
+            command = checks[picked].command;
+          }
+        }
+        const ok = await ask({
+          title: "Run verification check?",
+          details: command,
+          items: ["Cancel", "Run check"],
+        });
+        if (ok !== 1) return;
+        const result = await runCheck(command, { cwd: process.cwd() });
+        session.verify = [...(session.verify || []).filter((r) => r.command !== command), result];
+        if (result.status === "failed" && session.record) {
+          session.record.failed = [
+            ...(session.record.failed || []).filter((x) => !x.startsWith(command)),
+            `${command} (exit ${result.exitCode})`,
+          ].slice(-5);
+        }
+        safeSave();
+        const summary = formatVerify(
+          session.verify.map((r) => ({ ...r, effectiveStatus: checkStatus(r, false) })),
+        );
+        return add(
+          "Verify · " + result.status,
+          summary + (result.outputTail && result.status !== "passed" ? "\n\n" + result.outputTail.slice(-800) : ""),
+        );
+      }
+      if (cmd === "/restore") {
+        if (access === "plan")
+          throw Error("Leave Plan mode before restoring files.");
+        const points = listRestorePoints(process.cwd());
+        if (!points.length) return add("Restore", "No saved restore points yet.");
+        const picked = await ask({
+          title: "Restore points",
+          items: points.map((p) => `${new Date(p.at).toLocaleString()} · ${p.label} (${p.files.length} files)`),
+        });
+        if (typeof picked !== "number" || !points[picked]) return;
+        const point = points[picked];
+        const filePick = await ask({
+          title: "Choose file to restore",
+          items: point.files,
+        });
+        if (typeof filePick !== "number" || !point.files[filePick]) return;
+        const rel = point.files[filePick];
+        const preview = diffRestoreFile(process.cwd(), point.id, rel);
+        const confirm = await ask({
+          title: `Restore ${rel}?`,
+          details: preview.slice(0, 1800),
+          items: ["Cancel", "Restore file"],
+        });
+        if (confirm !== 1) return;
+        try {
+          applyRestoreFile(process.cwd(), point.id, rel);
+        } catch (err) {
+          if (!/Conflict:/.test(err.message)) throw err;
+          const force = await ask({
+            title: "Restore conflict",
+            details: err.message,
+            items: ["Cancel", "Overwrite file"],
+          });
+          if (force !== 1) return;
+          applyRestoreFile(process.cwd(), point.id, rel, { force: true });
+        }
+        refreshTouched();
+        return add("Restore", `Restored ${rel} from "${point.label}".`);
+      }
       if (cmd === "/undo") {
         if (access === "plan")
           throw Error("Leave Plan mode before restoring files.");
@@ -1207,10 +1621,28 @@ function App({desktop}) {
       }
       if (cmd === "/export") {
         if (access === "plan") throw Error("Leave Plan mode before exporting.");
+        if (arg === "evidence") {
+          const md = exportEvidence({
+            objective: session.record?.objective || session.name || "",
+            files: sessionFiles(session),
+            verify: session.verify || [],
+          });
+          const file = "tria-evidence-" + Date.now() + ".md";
+          fs.writeFileSync(file, md, { flag: "wx", mode: 0o600 });
+          return add("Exported evidence", path.resolve(file));
+        }
         const file = arg || "tria-chat-" + Date.now() + ".md";
         if (inspect(file) !== null)
           throw Error("Export destination already exists.");
         fs.mkdirSync(path.dirname(file), { recursive: true });
+        const evidenceBlock = session.verify?.length
+          ? "\n\n" +
+            exportEvidence({
+              objective: session.record?.objective || "",
+              files: sessionFiles(session),
+              verify: session.verify,
+            })
+          : "";
         fs.writeFileSync(
           file,
           "# " +
@@ -1221,7 +1653,8 @@ function App({desktop}) {
                 (t) =>
                   "## You\n\n" + t.q + "\n\n## " + info(t) + "\n\n" + t.text,
               )
-              .join("\n\n"),
+              .join("\n\n") +
+            evidenceBlock,
           { flag: "wx", mode: 0o600 },
         );
         return add("Exported", path.resolve(file));
@@ -1246,7 +1679,12 @@ function App({desktop}) {
         return add("Deleted", "Started a new chat.");
       }
       if (cmd === "/tools" || cmd === "/settings") {
-        return pick("More tools",toolItems,(_,i)=>void submitRef.current("/"+toolNames[i],true));
+        // The desktop Settings dialog dispatches explicit actions. Its chat
+        // autocomplete is handled by the desktop composer before submission.
+        return pick("More tools", toolItems, (_, i) =>
+          desktop ? void submitRef.current("/" + toolNames[i], true)
+            : completeCommand(toolNames[i]),
+        );
       }
       if (cmd === "/fonts") {
         const choice = await ask({
@@ -1286,6 +1724,7 @@ function App({desktop}) {
           names.indexOf(access),
         );
       }
+      if (cmd === "/native" && agent==="api") return add("API", "No native CLI session.");
       if (cmd === "/native") {
         if(agent==="agy"&&db.leanAgy)return add("Antigravity","Minimal ACP sessions cannot be resumed with native defaults. Use /agy-context for future requests.");
         if (!["gemini", "agy"].includes(agent))
@@ -1406,12 +1845,85 @@ function App({desktop}) {
         };
         if (arg) return await start(arg.toLowerCase());
         const states=await Promise.all(names.map(a=>authState(a)));
+        const savedProfiles = listProfiles();
+        const apiLabel = `API / Local profiles (${savedProfiles.length}) · use /api`;
+        const localLabel = `Local-only privacy mode · ${db.localOnly ? "ON (localhost only)" : "OFF"}`;
         const selected=await ask({
-          title:"Provider accounts",
-          items:names.map((a,i)=>providers[a].label+" · "+states[i].label+(states[i].canLogout?" · Log out…":states[i].status==="out"?" · Sign in…":"")),
+          title:"Provider accounts & privacy",
+          items:[
+            ...names.map((a,i)=>providers[a].label+" · "+states[i].label+(states[i].canLogout?" · Log out…":states[i].status==="out"?" · Sign in…":"")),
+            apiLabel,
+            localLabel,
+          ],
           abortOnCancel:false
         });
+        if (!Number.isInteger(selected)) return;
+        if (selected === names.length) {
+          const profiles = listProfiles();
+          const tpls = PROVIDER_TEMPLATES.filter((t) => t.adapter !== "cli")
+            .map((t) => t.id)
+            .join(", ");
+          return add(
+            "API profiles",
+            (profiles.length
+              ? profiles.map((p) => `${p.name} · ${p.baseUrl}${p.model ? " · " + p.model : ""}`).join("\n")
+              : "No named API profiles yet.") +
+              `\n\nTemplates: ${tpls}\nUsage: /api add <template> <name> [baseUrl] [model] · /api test <name> · /api remove <name>`,
+          );
+        }
+        if (selected === names.length + 1) {
+          db.localOnly = !db.localOnly;
+          save();
+          return add(
+            "Local-only privacy mode",
+            db.localOnly
+              ? "ON — remote API profiles are blocked. Only localhost endpoints (Ollama, LM Studio, vLLM) are allowed."
+              : "OFF — remote HTTPS API profiles are allowed.",
+          );
+        }
+        if (!names[selected]) return;
         return await start(names[selected]);
+      }
+      if (cmd === "/setup") {
+        const roleIdx = await ask({
+          title: "What best describes you?",
+          items: [
+            "Starter / Vibecoder · manual approvals",
+            "Developer · balanced defaults",
+            "Researcher / Scientist · local-only privacy ON",
+          ],
+          abortOnCancel: false,
+        });
+        if (!Number.isInteger(roleIdx)) return;
+        db.localOnly = roleIdx === 2;
+        if (roleIdx === 0) setAccess("manual");
+        const modeIdx = await ask({
+          title: "Choose your default setup",
+          items: [
+            "CLI harness (Claude, Codex, Antigravity, Gemini)",
+            "API / Local model (OpenRouter, OpenAI, Ollama, LM Studio)",
+          ],
+          abortOnCancel: false,
+        });
+        save();
+        if (modeIdx === 0) return chooseAgent();
+        if (modeIdx === 1) {
+          const profiles = listProfiles();
+          const tpls = PROVIDER_TEMPLATES.filter((t) => t.adapter !== "cli")
+            .map((t) => t.id)
+            .join(", ");
+          return add(
+            "API profiles",
+            (profiles.length
+              ? profiles.map((p) => `${p.name} · ${p.baseUrl}${p.model ? " · " + p.model : ""}`).join("\n")
+              : "No named API profiles yet.") +
+              `\n\nTemplates: ${tpls}\nUsage: /api add <template> <name> [baseUrl] [model] · /api test <name> · /api remove <name>`,
+          );
+        }
+        return add(
+          "Setup saved",
+          `Local-only privacy: ${db.localOnly ? "ON" : "OFF"}. Run /auth or /api anytime.`,
+        );
       }
       if (cmd === "/exit") return desktop ? desktop.close() : app.exit();
       if (cmd === "/help") return add("Commands", help);
@@ -1443,7 +1955,7 @@ function App({desktop}) {
         const compare = /^@[^ ]+\s+@/.test(arg);
         const batch = compare
           ? parallelProfiles(arg, specialists, loadedSkills, db.agentNotes)
-          : await parallelMenu({arg,db,ask,work,available:installed.filter(a=>a!=="free"),specialists,skills:loadedSkills});
+          : await parallelMenu({arg,db,ask,work,available:installed.filter(a=>a!=="free"&&a!=="api"),specialists,skills:loadedSkills});
         if (!batch) return;
         const {task, team} = batch;
         const picked = batch.picked || Object.keys(team);
@@ -1464,12 +1976,12 @@ function App({desktop}) {
           parallelMode = choice === 0 ? "plan" : "edits";
         }
         const candidates = installed.filter(
-          (a) => a !== "free" && supported(a).includes(parallelMode),
+          (a) => a !== "free" && a !== "api" && supported(a).includes(parallelMode),
         );
         if (!candidates.length) throw Error("No installed agents support " + parallelMode + " for /parallel.");
 
         if (team) for (const {a,write} of Object.values(team)) {
-          if (a === "free" || !installed.includes(a) || !supported(a).includes(write ? parallelMode : "plan"))
+          if (a === "api" || a === "free" || !installed.includes(a) || !supported(a).includes(write ? parallelMode : "plan"))
             throw Error(a + " unavailable for this Parallel run. Choose another CLI or mode.");
         }
         const start = await ask({
@@ -1480,8 +1992,12 @@ function App({desktop}) {
           items: ["Cancel", "Start " + picked.length + (compare ? " comparisons" : " tasks")],
         });
         if (start !== 1) return;
-        if(!await checkBudget(session.turns,db.tokenBudget,ask))return;
-        const route = picked.some(n => (team?.[n]?.a || n) === "claude") ? claudeRoute() : "";
+        // Token-count popup disabled; usage warnings use % remaining limits instead.
+        const route = picked.some((n) =>
+          ["claude", "free"].includes(team?.[n]?.a || n),
+        )
+          ? claudeRoute()
+          : "";
         if (route && trusted.current !== route) {
           const choice = await ask({
             title:
@@ -1514,6 +2030,7 @@ function App({desktop}) {
           models: db.choices,
           signal: controller.signal,
           ask,
+          authorize: async (_provider, r) => trusted.current === r,
           onStatus(st) {
             work(
               Object.entries(st)
@@ -1564,7 +2081,8 @@ function App({desktop}) {
               details: (overlap.length?"Unexpected file overlap with "+overlap.map(x=>x.a).join(", ")+". Git will check for conflicts.\n":"")+chosen.files.join(", "),
               items:["Skip patch","Apply patch"],
             })!==1)continue;
-            finishChanges ??= beginChanges(session, request);
+            finishChanges ??= await beginChanges(session, request, { cooperative: true });
+            controller.signal.throwIfAborted();
             try {
               result.apply(chosen.diff);
               applied.add(chosen.a);
@@ -1605,9 +2123,10 @@ function App({desktop}) {
               `${i + 1}. ${s.a}${s.model ? "/" + s.model : ""} [${s.write ? "edit" : "read"}] — ${s.instruction.slice(0, 70)}`,
           )
           .join("\n");
+        const exists = Object.hasOwn(db.flows, parsed.name);
         const ok = await ask({
-          title: "Import workflow /" + parsed.name + "?\n" + preview,
-          items: ["Cancel", "Import workflow"],
+          title: (exists ? "Overwrite existing workflow /" : "Import workflow /") + parsed.name + "?\n" + preview,
+          items: ["Cancel", exists ? "Overwrite workflow" : "Import workflow"],
         });
         if (ok !== 1) return;
         db.flows[parsed.name] = parsed.steps;
@@ -1637,6 +2156,32 @@ function App({desktop}) {
           if (error.message.startsWith("Cancelled")) return;
           throw error;
         }
+      }
+      if (cmd === "/economy") {
+        db.economyMode = !db.economyMode;
+        save();
+        return add(
+          "Economy mode",
+          db.economyMode
+            ? "ON — compresses prompts locally, tightens history/handoff budgets (1.5 KB / 8 KB), enables lean Antigravity defaults, and skips feature-level pipeline popups."
+            : "OFF — standard context and handoff budgets restored.",
+        );
+      }
+      if (cmd === "/auto-model") {
+        db.autoModel = !db.autoModel;
+        save();
+        return add(
+          "Auto model",
+          db.autoModel
+            ? "ON — automatically switches agent, model, and reasoning effort per task and workflow stage."
+            : "OFF — uses your selected agent, model, and effort.",
+        );
+      }
+      if (cmd === "/db") {
+        return await dbMenu({ arg, ask, add, access });
+      }
+      if (cmd === "/git") {
+        return await gitMenu({ arg, ask, add, access, localOnly: Boolean(db.localOnly), submit: (p) => submit(p, true) });
       }
       if (cmd === "/improve") return settings(true);
       if (cmd === "/role") {
@@ -1700,7 +2245,48 @@ function App({desktop}) {
         } catch (e) {
           add("Model discovery", e.message.slice(0, 240));
         }
-        const modelsList=[...new Set(["default",db.choices[agent]||"default",...(db.recent[agent]||[]),...ids]),"Enter custom ID…"];
+        const savedProfiles = listProfiles().filter(
+          (p) => !db.localOnly || isLocalEndpoint(p.baseUrl),
+        );
+        const profileItems = savedProfiles.map(
+          (p) => `api:${p.name}${p.model ? " · " + p.model : ""}`,
+        );
+        const modelsList = [
+          ...new Set([
+            "default",
+            db.choices[agent] || "default",
+            ...(db.recent[agent] || []),
+            ...ids,
+            ...profileItems,
+          ]),
+          "Enter custom ID…",
+        ];
+        const activatePick = (v) => {
+          if (v.endsWith("…")) return set("/model ");
+          if (v.startsWith("api:")) {
+            const name = v.slice(4).split(" · ")[0].trim();
+            const profile = savedProfiles.find((p) => p.name === name);
+            if (!profile) return add("API profile", `Profile "${name}" not found.`);
+            try {
+              const safeBase = validateBaseUrl(profile.baseUrl, {
+                requireAuth: profile.auth !== "none",
+                localOnly: Boolean(db.localOnly),
+              });
+              let key = (profile.keyEnv ? process.env[profile.keyEnv] : "") || "";
+              if (!key && profile.auth !== "none") key = getProfileSecret(profile.name);
+              const modelId = profile.model || "default";
+              configureApi({ base: safeBase, model: modelId, key });
+              setAgent("api");
+              db.choices.api = modelId;
+              save();
+              add("API profile", `Switched to ${profile.name} (${modelId}).`);
+            } catch (e) {
+              add("API profile", e.message);
+            }
+            return;
+          }
+          return chooseModel(v);
+        };
         return pick(
           desktop ? "Model · "+agent : agent +
             "  ·  defaults, recent IDs & " +
@@ -1708,24 +2294,25 @@ function App({desktop}) {
               ? "configured models and aliases"
               : "CLI models"),
           modelsList,
-          (v) => (v.endsWith("…") ? set("/model ") : chooseModel(v)),
+          activatePick,
           modelsList.indexOf(db.choices[agent]||"default"),
         );
       }
-      if (
-        cmd === "/attach" ||
-        /^(['"]?)(\/|~\/|\.\.?\/|[a-zA-Z]:[\\/]).+\.(png|jpe?g|gif|webp|mp3|wav|m4a|aac|flac|ogg)['"]?$/i.test(
-          input,
-        )
-      ) {
-        if (files.length >= 4)
-          throw Error("Four attachments per turn maximum.");
-        return queue([...files, attach(cmd === "/attach" ? arg : input)]);
+      if (cmd === "/attach" || attachmentPathRe.test(input)) {
+        if (files.length >= MAX_ATTACHMENTS)
+          throw Error(`Up to ${MAX_ATTACHMENTS} attachments per turn.`);
+        if (agent === "api" && cmd === "/attach") {
+          const f = path.resolve(arg.replace(/^['"]|['"]$/g, ""));
+          const content = readDoc(f, 128000);
+          if (content.includes("\0") || content.includes("�")) throw Error("Choose a UTF-8 text file.");
+          return setAttached([...files, {f, type:"text/plain", content}]);
+        }
+        return setAttached([...files, attach(cmd === "/attach" ? arg : input)]);
       }
 
       if (cmd === "/clear" && arg === "files") {
         discard(files);
-        return queue([]);
+        return setAttached([]);
       }
       if (cmd === "/new" || cmd === "/clear") {
         set("");
@@ -1739,7 +2326,8 @@ function App({desktop}) {
         remember([]);
         trusted.current = "";
         discard(files);
-        queue([]);
+        setAttached([]);
+        clearPromptQueue();
         safeSave();
         return add(
           "Fresh chat",
@@ -1778,25 +2366,9 @@ function App({desktop}) {
             setAgent(session.agent);
           } else restoreMode();
           discard(files);
-          queue([]);
-          let previous;
-          for (const t of session.turns) {
-            if (
-              !previous ||
-              t.q !== previous.q ||
-              (!["code", "review"].includes(t.role) &&
-                previous.role !== "improve")
-            )
-              add("You", t.q);
-            previous = t;
-            add(
-              (t.workflowStep ? t.workflowStep + " · " : "") + info(t),
-              t.text,
-              true,
-              t.steps,
-              tokenLine(tokens(t.usage), true),
-            );
-          }
+          setAttached([]);
+          clearPromptQueue();
+          replayChat(session, add);
         };
         if (Number.isInteger(resumeIndex) && matches[resumeIndex])
           return resume(null, resumeIndex);
@@ -1834,11 +2406,18 @@ function App({desktop}) {
       let skill = "",
         q = ["/plan", "/team", "/workflow"].includes(cmd) ? arg : input;
       if (cmd.startsWith("/")) refreshFlows();
+      const preset =
+        cmd.startsWith("/") &&
+        cmd !== "/skill" &&
+        !Object.hasOwn(db.flows, named) &&
+        !specialists[named]
+          ? getPreset(named)
+          : null;
       const specialist = cmd !== "/skill" && !Object.hasOwn(db.flows, named) && specialists[named];
       const custom =
         cmd.startsWith("/") &&
         cmd !== "/skill" &&
-        (specialist || Object.hasOwn(db.flows, named));
+        (specialist || preset || Object.hasOwn(db.flows, named));
       if (specialist) q = arg || "Apply /" + named + " to the current project.";
       else if (custom) {
         q = arg || "/" + named;
@@ -1878,8 +2457,51 @@ function App({desktop}) {
           ? ["agy", "gemini"].find((a) => installed.includes(a))
           : agent;
       if (!target) throw Error("Audio requires a Google CLI.");
-      let steps = custom
-        ? prepareFlow(named, specialist ? [specialist] : db.flows[named], q, loadedSkills)
+      let autoSteps = null;
+      if (
+        db.pipelineSuggestions !== false &&
+        !custom &&
+        !team &&
+        !planning &&
+        !approving &&
+        !cmd.startsWith("/") &&
+        !demo
+      ) {
+        const classified = classifyTaskScope(q);
+        if (classified && (!db.economyMode || classified.scope === "app")) {
+          const pickPipeline = await ask({
+            title: `${classified.label} detected · ${classified.summary}`,
+            items: [
+              `Run pipeline (${classified.summary})`,
+              "Run normally in 1 turn",
+              "Cancel",
+            ],
+            abortOnCancel: false,
+          });
+          if (pickPipeline !== 0 && pickPipeline !== 1) return;
+          if (pickPipeline === 0) {
+            autoSteps = prepareFlow(
+              "auto-" + classified.scope,
+              classified.steps.map((s) => ({ ...s, a: target })),
+              q,
+              loadedSkills,
+            );
+          }
+        }
+      }
+      let steps = autoSteps
+        ? autoSteps
+        : custom
+        ? prepareFlow(
+            named,
+            specialist
+              ? [specialist]
+              : preset
+                ? preset.steps.map((s) => ({ ...s, a: target }))
+                : db.flows[named],
+            q,
+            loadedSkills,
+          )
         : stages(db, target, team || planning || approving);
       if (specialist && db.agentNotes?.[named]) steps[0].custom.instruction += "\nProject notes: " + db.agentNotes[named];
       if (custom && planning && steps.some((s) => s.role === "code")) {
@@ -1898,6 +2520,18 @@ function App({desktop}) {
         steps = steps.filter((s) => s.role === "plan" || s.role === "improve");
       if (approving)
         steps = steps.filter((s) => s.role === "code" || s.role === "review");
+      if (db.autoModel && !demo) {
+        const routed = applyAutoRouting(steps, {
+          prompt: q,
+          hasAudio: audio,
+          hasImage: files.some((x) => x.type.startsWith("image/")),
+          installed,
+          db,
+          fallbackAgent: target,
+        });
+        steps = routed.steps;
+        if (routed.summary) add("Auto route", routed.summary);
+      }
       if (approving) {
         const route = steps
           .map((s) => s.role + " · " + s.a + " / " + (s.model || "default"))
@@ -1972,18 +2606,45 @@ function App({desktop}) {
         "",
         files.map((item) => item.f),
       );
+      if (!queued && files.length) setAttached([]);
       setLiveSteps([]);
       let turnStartedAt = Date.now();
       setStartedAt(turnStartedAt);
       if (steps.some((s) => ["chat", "code"].includes(s.role)))
-        finishChanges = beginChanges(session, input);
+        finishChanges = await beginChanges(session, input, { cooperative: true });
+      controller.signal.throwIfAborted();
+      const pendingMidNotes = [];
+      const midContext = {
+        supportsAudio: steps.some(
+          (s) => s.role !== "improve" && ["agy", "gemini"].includes(s.a),
+        ),
+        inject(note) {
+          pendingMidNotes.push(note);
+          this.steerAbort?.();
+        },
+        takePending() {
+          return pendingMidNotes.splice(0, pendingMidNotes.length);
+        },
+        attachFiles(items) {
+          for (const item of items) {
+            if (!files.some((x) => x.f === item.f)) files.push(item);
+          }
+        },
+        steerAbort: null,
+      };
+      activeMidContextRef.current = midContext;
       const completed = await runWorkflow({
         q,
         files,
         session,
         steps,
         signal: controller.signal,
-        mode: db.improve, budget:db.tokenBudget, leanAgy:db.leanAgy,
+        mode: db.improve,
+        budget: 0,
+        leanAgy: Boolean(db.leanAgy || db.economyMode),
+        economy: Boolean(db.economyMode),
+        midContext,
+        localOnly: Boolean(db.localOnly),
         access: planning ? "plan" : access,
         ask,
         approved: approving ? session.pendingPlan.text : undefined,
@@ -2128,8 +2789,79 @@ function App({desktop}) {
         if (!steps.some((s) => s.role === "plan")) restoreInput(input);
         return;
       }
-      // Keep pasted attachment links valid until the session exits.
-      if (!queued) queue([]);
+      if (cmd === "/ship" && access !== "plan" && !db.localOnly) {
+        const [recent, statusTree] = await Promise.all([
+          recentDeployments(process.cwd()).catch(() => []),
+          gitStatusTree(process.cwd()).catch(() => null),
+        ]);
+        const dirty = Boolean(
+          statusTree &&
+            statusTree.staged + statusTree.unstaged + statusTree.untracked > 0,
+        );
+        const detected = detectDeployTargets(process.cwd()).filter(
+          (t) => t.detected && !["ci", "release", "docker"].includes(t.id),
+        );
+        const shipChoices = [
+          (dirty ? "Commit + " : "") + "Push + Create PR (gh)",
+          ...(detected.length
+            ? [(dirty ? "Commit + " : "") + `Push + Deploy (${detected[0].id} preview)`]
+            : []),
+          (dirty ? "Commit + " : "") + "Push only",
+          "Done",
+        ];
+        const details = recent.length
+          ? "Recent deployments:\n" + recent.map((d) => `${d.provider}:\n${d.summary}`).join("\n\n")
+          : "All ship checks finished.";
+        const pickShip = await ask({
+          title: "Ship · Ready to commit, push, or deploy?",
+          details,
+          items: shipChoices,
+          abortOnCancel: false,
+        });
+        const isPushAction =
+          pickShip === 0 ||
+          pickShip === 1 ||
+          (detected.length > 0 && pickShip === 2);
+        if (isPushAction) {
+          let prTitle = statusTree?.commits?.[0]?.replace(/^[a-f0-9]+\s+/, "") || "Ship changes";
+          if (dirty) {
+            const msg = await ask({ title: "Commit message (runs secret scan)", free: true });
+            if (!msg) return;
+            prTitle = msg;
+            const committed = await gitSafeCommit(process.cwd(), msg, { stageAll: true, access });
+            add("Committed", committed);
+          }
+          const pushed = await gitPush(process.cwd(), { access });
+          add("Pushed", `origin/${pushed.branch}`);
+          const ensureDeployAuth = async (id, label) => {
+            const accts = await connectedDeployAccounts(process.cwd()).catch(() => []);
+            const svc = accts.find((a) => a.id === id);
+            if (!svc || svc.status === "in") return true;
+            const pickAuth = await ask({
+              title: `${label || svc.label} (${svc.text}). Connect now?`,
+              items: ["Cancel", svc.status === "missing" ? `Install ${id} & sign in` : `Sign in to ${label || svc.label}`],
+            });
+            if (pickAuth !== 1) return false;
+            if (desktop) {
+              await openTerminal({ deployService: id, mode: svc.status === "missing" ? "install" : "login" });
+              add("Terminal", `Finish ${label || svc.label} setup in Terminal, then retry.`);
+              return false;
+            }
+            connectDeployService(id, svc.status === "missing" ? "install" : "login");
+            return true;
+          };
+          if (pickShip === 0) {
+            if (!(await ensureDeployAuth("github", "GitHub CLI"))) return;
+            const pr = await gitCreatePr(process.cwd(), { title: prTitle, push: false, access });
+            add("PR created", pr.url || pr.branch);
+          } else if (detected.length && pickShip === 1) {
+            const targetId = detected[0].id;
+            if (!(await ensureDeployAuth(targetId, detected[0].label))) return;
+            const dep = await runDeploy(process.cwd(), targetId, { env: "preview", access });
+            add("Deployed", dep.url || dep.output);
+          }
+        }
+      }
     } catch (e) {
       if (!startedTask && e.message.startsWith("Cancelled")) return;
       if (startedTask && controller.signal.aborted) {
@@ -2143,6 +2875,9 @@ function App({desktop}) {
         );
         return;
       }
+      if (e?.code === "NETWORK_EXHAUSTED") {
+        pause(promptQueueRef.current.length > 0);
+      }
       if (
         startedTask &&
         controller &&
@@ -2150,7 +2885,7 @@ function App({desktop}) {
         !input.startsWith("/team ") &&
         !session.pendingPlan
       )
-        restoreInput(input);
+        restoreInput(e?.restorePrompt || input);
       const msg = advice(e);
       const cleanSteps = stageEvents
         .filter((s) => !["Thinking", "Progress"].includes(s.title))
@@ -2165,11 +2900,10 @@ function App({desktop}) {
         cleanSteps.length ? cleanSteps.length + " events" : "",
       );
     } finally {
-      if(startedTask && db.tokenBudget && spent(session.turns)>=db.tokenBudget*.8)
-        add("Session budget",spent(session.turns).toLocaleString()+" / "+db.tokenBudget.toLocaleString()+" reported input + output · /budget to adjust");
+      // Usage warnings are shown via % remaining limits banner, not raw token count.
       if (finishChanges) {
         try {
-          finishChanges();
+          await finishChanges();
           save();
         } catch (e) {
           add("Change tracking", advice(e));
@@ -2178,12 +2912,12 @@ function App({desktop}) {
       if (startedTask) {
         if (controller.signal.aborted) {
           pause(!controller.advance && promptQueueRef.current.length > 0);
-          if (!queued) queue([]);
         }
         work("");
         stream("");
         setLiveSteps([]);
         setStartedAt(0);
+        activeMidContextRef.current = null;
         controller = null;
         refreshTouched();
       } else if (route === "turn" && !controller) work("");
@@ -2243,6 +2977,9 @@ function App({desktop}) {
         voiceStatus,
         voiceFrame,
         current: db.sessions.indexOf(session),
+        sentHistory,
+        currentKey: sessionKey(session),
+        sessionKeys: db.sessions.map(sessionKey),
         sessions: db.sessions.map(
           (s) => s.name || s.turns[0]?.q?.slice(0, 55) || "Untitled",
         ),
@@ -2260,6 +2997,14 @@ function App({desktop}) {
           app.exit();
           return;
         }
+        if (m.type === "refreshSessions") {
+          try {
+            if (refreshSessions?.(session)) redraw(n => n + 1);
+          } catch (error) {
+            desktop.notice("Could not refresh chats. " + error.message);
+          }
+          return;
+        }
         if (m.type === "pick") {
           show(null);
           if (m.value === null) menu.cancel?.();
@@ -2267,22 +3012,45 @@ function App({desktop}) {
           return;
         }
         if(m.type==="voiceCancel"){recording.current?.cancel();return}
+        if (m.type === "studio" && m.action === "chat.submit") {
+          if (dialog || menu || typeof m.text !== "string")
+            return desktop.studioResult({ id: m.id, ok: false, error: "Answer the current question first." });
+          void submit(m.text).then(
+            () => desktop.studioResult({ id: m.id, ok: true }),
+            error => desktop.studioResult({ id: m.id, ok: false, error: error.message }),
+          );
+          return;
+        }
+        if (m.type === "studio" && m.action === "chat.inject") {
+          if (dialog || menu || typeof m.text !== "string" || !m.text.trim())
+            return desktop.studioResult({
+              id: m.id,
+              ok: false,
+              error: dialog || menu ? "Answer the current question first." : "Enter context to inject.",
+            });
+          try {
+            injectMidTaskContext(m.text);
+            return desktop.studioResult({ id: m.id, ok: true });
+          } catch (error) {
+            return desktop.studioResult({ id: m.id, ok: false, error: error.message });
+          }
+        }
         if(m.type==="studio"&&["attachments.add","attachments.preview"].includes(m.action)){
           const reply=(ok,value)=>desktop.studioResult({id:m.id,ok,...(ok?{data:value}:{error:value})});
           try{
             if(m.action==="attachments.preview"){
-              const item=files.find(f=>attachmentId(f)===m.key);
+              const item=attachedFilesRef.current.find(f=>attachmentId(f)===m.key);
               if(!item?.type.startsWith("image/")||fs.lstatSync(item.f).isSymbolicLink())throw Error("Image unavailable.");
               policy().assert(item.f);
               if(fs.statSync(item.f).size>20*1024**2)throw Error("Image too large.");
               return reply(true,"data:"+item.type+";base64,"+fs.readFileSync(item.f,"base64"));
             }
-            if(busy||controller)throw Error("Wait for the current turn before attaching files.");
+            const current = attachedFilesRef.current;
             const paths=Array.isArray(m.paths)?m.paths:[];
             const count=m.image?1:paths.length;
-            if(!count||files.length+count>4)throw Error("Choose up to four attachments per turn.");
+            if(!count||current.length+count>MAX_ATTACHMENTS)throw Error(`Choose up to ${MAX_ATTACHMENTS} attachments per turn.`);
             const additions=m.image?[pastedImage(m.image)]:paths.map(desktopAttachment);
-            queue([...files,...additions]);return reply(true,null);
+            setAttached([...current,...additions]);return reply(true,null);
           }catch(e){return reply(false,e.message)}
         }
         if (m.type === "studio") {
@@ -2310,39 +3078,61 @@ function App({desktop}) {
           });
           return;
         }
+        if (m.type === "deleteSession") {
+          if (busy || controller || menu || dialog)
+            return desktop.notice("Finish the current task before removing a chat.");
+          const removed = Number.isInteger(m.index) && db.sessions[m.index];
+          if (!removed || m.key !== sessionKey(removed))
+            return desktop.notice("The chat list changed. Select the chat again.");
+          const previous = db.sessions;
+          db.sessions = previous.filter(chat => chat !== removed);
+          try {
+            save();
+          } catch (error) {
+            db.sessions = previous;
+            return desktop.notice("Could not remove the chat. " + error.message);
+          }
+          if (removed === session) {
+            // A fresh composer has no saved history until its first turn.
+            if (db.sessions.length) void submit("/resume", false, false, 0);
+            else void submit("/new");
+          }
+          redraw(n => n + 1);
+          return;
+        }
         if (dialog || menu) return;
         if(m.type==="reveal" && enterWorkspace) void revealChatFolder().catch(e=>desktop.notice(e.message));
         if(m.type==="revert" && !busy && !controller && typeof m.path==="string")void submit("/undo",false,false,undefined,m.path);
+        if(m.type==="revertAll" && !busy && !controller && selectedAccess!=="plan") {
+          try {
+            add("Reverted all", undoAll(session));
+          } catch (e) {
+            desktop.notice(e.message);
+          }
+          redraw(n => n + 1);
+          return;
+        }
         if (m.type === "send" && typeof m.text === "string")
           void submit(m.text);
         if (m.type === "resume" && !busy && Number.isInteger(m.index))
-          void submit("/resume", false, false, m.index);
-        if (m.type === "deleteSession" && !busy && Number.isInteger(m.index) && db.sessions[m.index]) {
-          const [removed] = db.sessions.splice(m.index, 1);
-          safeSave();
-          if (removed === session) {
-            const next = db.sessions[0];
-            if (next) {
-              void submit("/resume", false, false, 0);
-            } else {
-              session = { turns: [], inputs: [], notes: "" };
-              db.sessions.unshift(session);
-              write([]);
-              setTouchedFiles([]);
-              safeSave();
-              redraw((n) => n + 1);
-            }
-          } else {
-            redraw((n) => n + 1);
-          }
+        {
+          const index = m.key ? db.sessions.findIndex(c => sessionKey(c) === m.key) : m.index;
+          if (index < 0 || !db.sessions[index]) return desktop.notice("This chat is no longer available.");
+          void submit("/resume", false, false, index);
         }
         if (m.type === "stop") stopTurn();
         if (m.type === "voice") void toggleRecording();
+        if (m.type === "record") void toggleAudioRecord();
         if (m.type === "paste") pasteImage();
-        if (m.type === "file" && typeof m.path === "string")
-          void openEditor(m.path).catch((error) =>
+        if (m.type === "file" && typeof m.path === "string") {
+          const attached = [
+            ...files.map((x) => x.f),
+            ...log.flatMap((e) => e.attachments || []),
+          ];
+          void openEditor(m.path, attached).catch((error) =>
             add("Editor", advice(error)),
           );
+        }
         if (m.type === "remove" && Number.isInteger(m.index) && files[m.index])
           removeFile(m.index);
         if (m.type === "cycle" && !busy)
@@ -2371,8 +3161,17 @@ function App({desktop}) {
     ? voiceRows + 1
     : Math.max(
         1,
-        Math.ceil(
-          (Array.from(draft).length + 4) / Math.max(12, size.cols - 4),
+        draft.split("\n").reduce(
+          (sum, line, i) =>
+            sum +
+            Math.max(
+              1,
+              Math.ceil(
+                (Array.from(line).length + (i === 0 ? 4 : 0)) /
+                  Math.max(12, size.cols - 4),
+              ),
+            ),
+          0,
         ),
       );
   const chromeRows =
@@ -2391,10 +3190,15 @@ function App({desktop}) {
   const paneWidth = showFiles
     ? Math.min(48, Math.max(28, Math.floor(size.cols * 0.38)))
     : 0;
+  // Token updates should only reflow the live reply, never the saved chat.
+  const historyLines = useMemo(() => desktop ? [] : transcript({
+    log, live: "", steps: [], expanded, width: size.cols - paneWidth,
+    accent: purple, safe, format, models: welcomeModels,
+  }), [log, expanded, size.cols, paneWidth, welcomeModels]);
   const transcriptLines = useMemo(
     () =>
-      desktop ? [] : transcript({
-        log,
+      desktop ? [] : historyLines.concat(transcript({
+        log: [],
         live: dialog
           ? live === "Working…"
             ? ""
@@ -2413,9 +3217,9 @@ function App({desktop}) {
         format,
         models: welcomeModels,
         busy,
-      }),
+      })),
     [
-      log,
+      historyLines,
       live,
       liveSteps,
       startedAt,
@@ -2550,7 +3354,7 @@ function App({desktop}) {
                 <Text color="yellow" wrap="truncate">
                   ◷ {paused ? "Paused" : "Queued"} ({promptQueue.length}) ·{" "}
                   {controller ? "Ctrl+X next" : "/next"} ·{" "}
-                  {safe(promptQueue[0].slice(0, 50))}
+                  {safe(queueLabel(promptQueue[0]).slice(0, 50))}
                 </Text>
               )}
               <Box>
@@ -2570,16 +3374,15 @@ function App({desktop}) {
                 ) : (
                   <TextInput
                     value={draft}
-                    onPasteCommand={
-                      busy
-                        ? pasteText
-                        : () => pasteImage(true)
-                    }
+                    commandLength={slashToken(draft).length}
+                    commandColor={mint}
+                    onCopy={copyToClipboard}
+                    onPasteCommand={() => pasteImage(true)}
                     onMediaPath={
                       !busy
                         ? (file) => {
                             try {
-                              enqueue(attach(file));
+                              enqueue(stageAttachment(file));
                               return true;
                             } catch {
                               return false;
@@ -2594,19 +3397,28 @@ function App({desktop}) {
                       set(v);
                     }}
                     onSubmit={(line) => {
-                      const matches = matchesFor(line);
+                      const matches =
+                        !busy && !dialog && !menu ? matchesFor(line) : [];
                       const choice = matches[line === draft ? active : 0];
                       selectCommand(0);
-                      if (choice && (loadedSkills.has(choice) || specialists[choice])) {
-                        set("/" + choice + " ");
-                        return;
+                      if (choice) {
+                        const isInstant =
+                          !loadedSkills.has(choice) &&
+                          !flowNames.includes(choice) &&
+                          !specialists[choice] &&
+                          !argCommands.has(choice);
+                        if (isInstant) {
+                          set("");
+                          return submit("/" + choice);
+                        }
+                        return completeCommand(choice);
                       }
-                      return submit(choice ? "/" + choice : line);
+                      return submit(line);
                     }}
                     placeholder={
                       busy
                         ? "Type to queue next message…"
-                        : "Ask anything…  / commands · Ctrl+A attach · Ctrl+R talk" +
+                        : "Ask anything…  / commands · Ctrl+V paste image · Ctrl+A attach · Ctrl+R talk" +
                           (wheelMode ? " · Drag to copy" : " · Native selection")
                     }
                   />
@@ -2645,7 +3457,7 @@ function App({desktop}) {
         {(menu || (suggestions.length > 0 && !busy && !dialog)) && (
           <Text dimColor>
             {" "}
-            ↑↓ move Enter select Esc dismiss
+            {menu ? "↑↓ move Enter select Esc dismiss" : "↑↓ move Enter run/insert Esc dismiss"}
             {!menu ? "   " + (active + 1) + "/" + suggestions.length : ""}
           </Text>
         )}
@@ -2653,13 +3465,15 @@ function App({desktop}) {
       {exitPending ? (
         <Text color={purple} bold wrap="truncate"> Press Ctrl+C again within 2s to quit · Any other key cancels</Text>
       ) : <Status
-        label={safe(
-          info({
-            a: agent,
-            model: db.choices[agent] || "default",
-            effort: currentEffort,
-          }),
-        )}
+        label={
+          safe(
+            info({
+              a: agent,
+              model: db.choices[agent] || "default",
+              effort: currentEffort,
+            }),
+          ) + (db.economyMode ? " · Eco" : "")
+        }
         mode={
           busy && controller?.permission
             ? controller.permission + (controller.readStep ? " · read step" : "")
@@ -2676,6 +3490,10 @@ function App({desktop}) {
   );
 }
 async function handoff(pending) {
+  if (pending?.deployService) {
+    connectDeployService(pending.deployService, pending.mode || "login");
+    return;
+  }
   if (typeof pending === "string" || pending.install) {
     const a = pending.install || pending;
     if (pending.install) {
@@ -2691,7 +3509,13 @@ async function handoff(pending) {
   } else await openGoogle(pending);
 }
 if(process.argv[2]==="--desktop-terminal"){
-  await handoff(JSON.parse(Buffer.from(process.argv[3],"base64url")).request);
+  const payload = process.argv[3];
+  if (!payload) throw Error("Missing desktop terminal payload.");
+  let parsed;
+  try { parsed = JSON.parse(Buffer.from(payload,"base64url").toString("utf8")); }
+  catch { throw Error("Invalid desktop terminal payload."); }
+  if (!parsed?.request) throw Error("Missing desktop terminal request.");
+  await handoff(parsed.request);
 }
 else if (process.argv[2] === "--desktop-worker") {
   const desktop=desktopBridge();
@@ -2709,15 +3533,21 @@ else if (process.argv[2] === "--doctor") console.log(safe(await doctor()));
 else if (process.argv[2] === "workflow" && process.argv[3] === "export") {
   console.log(exportWorkflow(db.flows, process.argv[4]));
 } else if (process.argv[2] === "workflow" && process.argv[3] === "import") {
-  const file = process.argv[4];
-  if (!file) throw Error("Use: tria workflow import ./file.json");
+  const args = process.argv.slice(4);
+  const force = args.includes("--force");
+  const file = args.find((a) => !a.startsWith("--"));
+  if (!file) throw Error("Use: tria workflow import ./file.json [--force]");
   const parsed = parseWorkflowImport(readDoc(file, 128000), agents);
   if (!validName(parsed.name, skills()) || Object.hasOwn(library.flows,parsed.name))
     throw Error("Workflow name conflicts with a command, agent or skill: " + parsed.name);
+  if (Object.hasOwn(db.flows, parsed.name) && !force)
+    throw Error("Workflow already exists: /" + parsed.name + " (use --force to overwrite)");
   console.log(
-    parsed.steps
-      .map((s, i) => `${i + 1}. ${s.a}${s.model ? "/" + s.model : ""} [${s.write ? "edit" : "read"}]: ${s.instruction}`)
-      .join("\n"),
+    safe(
+      parsed.steps
+        .map((s, i) => `${i + 1}. ${s.a}${s.model ? "/" + s.model : ""} [${s.write ? "edit" : "read"}]: ${s.instruction}`)
+        .join("\n"),
+    ),
   );
   db.flows[parsed.name] = parsed.steps;
   save();
@@ -2736,6 +3566,19 @@ else if (process.argv[2] === "--usage") {
 } else if (!process.stdin.isTTY)
   console.error("Run tria in an interactive terminal.");
 else {
+  if (process.argv[2] === "--api") {
+    try {
+      const { setupApi } = await import("./api-setup.mjs");
+      await setupApi();
+      refreshProviders();
+      const { apiInfo } = await import("../agents/api.mjs");
+      db.choices.api = apiInfo().model;
+      activated = "api";
+    } catch (error) {
+      console.error(error.name === "AbortError" ? "Cancelled." : error.message);
+      process.exit(1);
+    }
+  }
   const enterShell = () => process.stdout.write(enterChat);
   const leaveShell = () => process.stdout.write(leaveChat);
   process.on("exit", leaveShell);
@@ -2743,7 +3586,7 @@ else {
     pending = null;
     enterShell();
     try {
-      await render(<App />, { exitOnCtrlC: false }).waitUntilExit();
+      await render(<App />, { exitOnCtrlC: false, kittyKeyboard: { mode: "enabled" } }).waitUntilExit();
     } finally {
       leaveShell();
     }

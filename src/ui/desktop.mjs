@@ -1,14 +1,39 @@
 import { PassThrough, Writable } from "node:stream";
 import { createInterface } from "node:readline";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { approvalView } from "./approval.mjs";
+import { diffNotebookText, isNotebookPath, scanDiffSecrets } from "../core/safety.mjs";
 
+const diffCache = new Map();
+const MAX_DIFF_CACHE = 100;
 function liveDiff(filePath) {
+  let sig = "";
   try {
-    return execFileSync("git", ["diff", "--no-color", "-U3", "--", filePath], {
+    const abs = path.resolve(process.cwd(), filePath);
+    const st = fs.statSync(abs);
+    sig = `${st.mtimeMs}:${st.size}`;
+    const hit = diffCache.get(filePath);
+    if (hit && hit.sig === sig) return hit.text;
+  } catch {
+    diffCache.delete(filePath);
+  }
+  try {
+    const text = execFileSync("git", ["diff", "--no-color", "-U3", "--", filePath], {
       cwd: process.cwd(),
       encoding: "utf8",
       timeout: 1500,
+      stdio: ["ignore", "pipe", "ignore"],
     }).trim();
+    if (sig) {
+      if (diffCache.size >= MAX_DIFF_CACHE) {
+        const firstKey = diffCache.keys().next().value;
+        diffCache.delete(firstKey);
+      }
+      diffCache.set(filePath, { sig, text });
+    }
+    return text;
   } catch {
     return "";
   }
@@ -19,7 +44,7 @@ export function desktopBridge() {
   const input = createInterface({ input: process.stdin });
   const emit = (message) =>
     process.stdout.write(JSON.stringify(message) + "\n");
-  let lastLog, lastChanges;
+  let lastLog, lastChanges, lastHistory;
   const bridge = {
     options: {
       stdin: new PassThrough(),
@@ -65,26 +90,62 @@ export function desktopBridge() {
           }
         : null;
       // Streaming text and voice levels should not resend all previous replies and diffs.
-      const { log, changes, ...rest } = state;
-      if (lastLog === log && lastChanges === changes) {
+      const { log, changes, sentHistory, ...rest } = state;
+      if (lastLog === log && lastChanges === changes && lastHistory === sentHistory) {
         emit({ type: "progress", ...rest, question });
       } else {
         lastLog = log;
         lastChanges = changes;
+        lastHistory = sentHistory;
         emit({
           type: "state",
           ...rest,
           question,
+          sentHistory,
           log: log.filter((x) => x.id !== 0),
           changes: changes.map(
-            ({ path, status, added, removed, diff, before }) => {
-              const text = diff || liveDiff(path);
+            ({ path: filePath, status, added, removed, diff, before, task, verify }) => {
+              let text = diff || liveDiff(filePath);
+              if (isNotebookPath(filePath)) {
+                try {
+                  const abs = path.resolve(process.cwd(), filePath);
+                  const after = fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : "";
+                  const nbDiff = diffNotebookText(before ?? null, after);
+                  if (nbDiff) text = nbDiff;
+                } catch {}
+              }
+              let imageBefore;
+              let imageAfter;
+              if (/\.(png|svg)$/i.test(filePath)) {
+                const mime = filePath.toLowerCase().endsWith(".svg")
+                  ? "image/svg+xml"
+                  : "image/png";
+                try {
+                  const abs = path.resolve(process.cwd(), filePath);
+                  if (fs.existsSync(abs)) {
+                    const buf = fs.readFileSync(abs);
+                    if (buf.length <= 2 * 1024 * 1024)
+                      imageAfter = `data:${mime};base64,${buf.toString("base64")}`;
+                  }
+                  if (mime === "image/svg+xml" && typeof before === "string") {
+                    const buf = Buffer.from(before, "utf8");
+                    if (buf.length <= 2 * 1024 * 1024)
+                      imageBefore = `data:${mime};base64,${buf.toString("base64")}`;
+                  }
+                } catch {}
+              }
+              const secrets = scanDiffSecrets(text, filePath);
               return {
                 reversible: before !== undefined,
-                path,
+                path: filePath,
                 status,
                 added,
                 removed,
+                task: task || undefined,
+                verify: verify || undefined,
+                secrets: secrets.length ? secrets : undefined,
+                imageBefore,
+                imageAfter,
                 diff: text || undefined,
               };
             },
@@ -115,9 +176,6 @@ export function desktopBridge() {
   });
   return bridge;
 }
-
-import { execFileSync, spawn } from "node:child_process";
-import path from "node:path";
 
 // Provider login and interactive Google sessions require their own controlling terminal.
 // Only the CLI controller constructs the handoff. Never interpolate project paths into a shell.
@@ -208,7 +266,6 @@ export function localWorkspaces() {
     process.chdir(dir);
   };
 }
-import fs from "node:fs";
 export function revealChatFolder() {
   const app =
     process.platform === "darwin"

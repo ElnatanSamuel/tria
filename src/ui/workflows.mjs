@@ -5,30 +5,31 @@ import { commands, settingsCommands, skills, readDoc } from "../core/tools.mjs";
 import { agents, installed, models } from "../agents/engines.mjs";
 import { gatewayConfigured } from "../agents/profiles.mjs";
 
+export const reservedWords = [
+  ...Object.keys(commands),
+  ...Object.keys(settingsCommands),
+  ...agents,
+  "roles",
+  "role",
+  "settings",
+  "team",
+  "skill",
+  "model",
+  "md",
+  "snapshot",
+  "workflows",
+  "approve",
+  "reject",
+  "plan",
+  "skills",
+  "constructor",
+];
+
 export function validName(name, known) {
   return (
     /^[a-z][a-z0-9-]{0,39}$/.test(name) &&
     !known.has(name) &&
-    ![
-      ...Object.keys(commands),
-      ...Object.keys(settingsCommands),
-      ...agents,
-      "roles",
-      "role",
-      "settings",
-      "team",
-      "skill",
-      "model",
-      "md",
-      "snapshot",
-      "workflows",
-      "approve",
-      "reject",
-      "plan",
-      "skills",
-      "settings",
-      "constructor",
-    ].includes(name)
+    !reservedWords.includes(name)
   );
 }
 export function prepareFlow(name, flow, task, known = skills()) {

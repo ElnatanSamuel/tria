@@ -62,6 +62,8 @@ export default function Dialog({
     top = Math.min(last, offset);
   React.useImperativeHandle(ref, () => (s, k) => {
     if (k.escape) return finish(null);
+    if ((k.home || k.end) && last > 0)
+      return scroll(k.home ? 0 : last);
     if ((k.pageUp || k.pageDown) && !last) return pageChat(k.pageUp);
     if (k.pageUp || k.pageDown)
       return scroll((o) =>

@@ -14,7 +14,7 @@ const page = await browser.newPage({ viewport: { width: 1360, height: 850 } });
 page.setDefaultTimeout(7000);
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
-let worker;
+const workers = new Map();
 const targets = [];
 const actions=[];
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-ui-"));
@@ -55,23 +55,23 @@ try {
     if(cmd==="request"&&["voice","voiceCancel"].includes(args.message.type)){
       const finish=recording&&args.message.type==="voice";
       recording=!recording&&args.message.type==="voice";
-      await page.evaluate(({recording,finish})=>{
-        window.deliver({type:"progress",voiceStatus:recording?"Listening":"",voiceFrame:{partial:"Draft a release note",started:Date.now()-5000,levels:Array.from({length:34},(_,i)=>Math.abs(Math.sin(i*.7)*Math.cos(i*.21)))}});
-        if(finish)window.deliver({type:"draft",text:"Draft a release note"});
-      },{recording,finish});
+      await page.evaluate(({id,recording,finish})=>{
+        window.deliver(id,{type:"progress",voiceStatus:recording?"Listening":"",voiceFrame:{partial:"Draft a release note",started:Date.now()-5000,levels:Array.from({length:34},(_,i)=>Math.abs(Math.sin(i*.7)*Math.cos(i*.21)))}});
+        if(finish)window.deliver(id,{type:"draft",text:"Draft a release note"});
+      },{id:args.worker,recording,finish});
       return;
     }
     if(cmd==="choose_attachments"){
       const folder=path.join(dir,"Local chats");
-      fs.copyFileSync("src/mountain.png",path.join(folder,"mountain.png"));
+      fs.copyFileSync("src/mountain.webp",path.join(folder,"mountain.webp"));
       fs.writeFileSync(path.join(folder,"sample.md"),"File content");
-      return ["mountain.png","sample.md"].map(name=>path.join(folder,name));
+      return ["mountain.webp","sample.md"].map(name=>path.join(folder,name));
     }
     if (cmd === "open_project") {
       targets.push(args.target);
+      const id = args.events?.id ?? 0;
       fs.mkdirSync(path.join(dir, "Local chats"), { recursive: true });
-      worker?.stdin.end();
-      worker = spawn(
+      const proc = spawn(
         process.execPath,
         [
           path.resolve("src-tauri/resources/engine/worker/main.mjs"),
@@ -95,25 +95,33 @@ try {
           },
         },
       );
-      createInterface({ input: worker.stdout }).on("line", (line) =>
+      workers.set(id, proc);
+      createInterface({ input: proc.stdout }).on("line", (line) =>
         page
-          .evaluate((data) => window.deliver(data), JSON.parse(line))
+          .evaluate(({id,data}) => window.deliver(id, data), {id, data: JSON.parse(line)})
           .catch(() => {}),
       );
       return true;
     }
-    if(cmd==="request")actions.push(args.message);
-    if (cmd === "request")
-      worker.stdin.write(JSON.stringify(args.message) + "\n");
+    if(cmd==="request"){
+      actions.push(args.message);
+      const targetWorker = workers.get(args.worker);
+      targetWorker?.stdin.write(JSON.stringify(args.message) + "\n");
+    }
   });
   await page.addInitScript(() => {
-    let i = 0;
+    let nextId = 1;
+    const channels = new Map();
+    window.deliver = (id, message) => {
+      const ch = channels.get(id);
+      if (ch) ch.cb({ index: ch.i++, message });
+    };
     window.__TAURI_INTERNALS__ = {
       invoke: window.bridge,
       transformCallback: (cb) => {
-        i = 0;
-        window.deliver = (message) => cb({ index: i++, message });
-        return 1;
+        const id = nextId++;
+        channels.set(id, { cb, i: 0 });
+        return id;
       },
     };
   });
@@ -134,10 +142,10 @@ try {
   await box.click();
   assert.ok(await box.evaluate(el=>document.activeElement===el&&getComputedStyle(el).cursor==="text"));
   await click("Upload file or image");
-  await click("Preview mountain.png");
+  await click("Preview mountain.webp");
   await page.locator(".image-viewer[open]").waitFor();
   await click("Close preview");
-  await click("Remove mountain.png");
+  await click("Remove mountain.webp");
   await click("Remove sample.md");
   await box.evaluate(async el=>{
     const file=await (await fetch("/"+document.querySelector(".mountain").src.split("/").slice(-2).join("/"))).blob();
@@ -177,7 +185,7 @@ try {
     "New chat",
     "Search",
     "Workflows",
-    "Agents",
+    "Specialists",
     "Open folder",
     "Settings",
   ])
@@ -188,7 +196,7 @@ try {
   await click("Audit → Fix");
   await page.getByPlaceholder("workflow-name").fill("test-audit-fix");
   await click("Save");
-  await page.getByText("Use in chat").waitFor();
+  await page.getByText("Saved", { exact: true }).waitFor();
   await page.getByText("/test-audit-fix",{exact:true}).first().waitFor();
   if (process.env.SCREENSHOT)
     await page.screenshot({ path: "out/workflows.png" });
@@ -305,8 +313,8 @@ try {
   await claude.getByText("Signed out").waitFor();
   assert.equal(checks(),initialChecks+1);
   await page.keyboard.press("Escape");
-  await click("Agents");
-  await click("Create agent");
+  await click("Specialists");
+  await click("Create specialist");
   await page.getByPlaceholder("specialist-name").fill("ui-qa");
   await page.getByPlaceholder(/Describe this specialist/).fill("Review keyboard navigation and accessibility.");
   await click("Save");
@@ -321,12 +329,14 @@ try {
   const input = page.locator(".composer textarea");
   await input.fill("/tools");
   await input.press("Enter");
+  assert.equal(await input.inputValue(), "/tools ");
+  await input.press("Enter");
   for(const cmd of ["/checkpoint","/diff","/handoff","/native","/export","/sessions"])await page.locator(".matches").getByText(cmd).first().waitFor();
   const start=actions.length;
   await input.fill("/usage");
   await input.press("Enter");
   await page.locator(".usage-provider").getByText("Claude Code").waitFor();
-  assert.ok(actions.slice(start).every(m=>m.type==="studio"&&["usage.data","usage.limits"].includes(m.action)));
+  assert.ok(actions.slice(start).every(m=>m.type==="studio"&&["usage.data","usage.limits","profiles.list","profiles.usage"].includes(m.action)));
   await page.getByText("42% left").waitFor();
   await click("Check Antigravity limits");
   await page.getByText("42% left").waitFor();
@@ -347,8 +357,8 @@ try {
   if(process.env.SCREENSHOT)await page.screenshot({path:"out/rtk.png"});
   assert.equal(await page.locator(".st-tool-card").count(),0);
   await page.keyboard.press("Escape");
-  await input.fill("/mc");
-  await page.locator(".matches").getByText("/mcp").waitFor();
+  await input.fill("/mo");
+  await page.locator(".matches").getByText("/mode").waitFor();
   await input.fill("/mode plan");
   await input.press("Enter");
   await page
@@ -404,7 +414,7 @@ try {
   console.error(await page.locator("body").innerText(), errors);
   throw e;
 } finally {
-  worker?.stdin.end();
+  for (const p of workers.values()) p?.stdin.end();
   await browser.close();
   fs.rmSync(dir, { recursive: true, force: true });
 }

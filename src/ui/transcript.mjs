@@ -1,4 +1,5 @@
 import { commandPreview } from "./approval.mjs";
+import { groupActivitySteps } from "../core/activity-group.mjs";
 import chalk from "chalk";
 import wrap from "wrap-ansi";
 import { stripVTControlCharacters as stripAnsi } from "node:util";
@@ -36,69 +37,109 @@ export function transcript({
       out.push(row ? " ".repeat(pad) + row : "");
   };
   const activity = (items, current) => {
-    const latest = items.at(-1);
-    const compact = items.filter(
-      (s) => s.title !== "Thinking" || s.detail || s === latest,
-    );
-    const shown = expanded
-      ? compact
-      : current
-        ? items.filter(
-            (s, i) =>
-              i === items.length - 1 ||
-              (s.lines?.length &&
-                i === items.length - 2 &&
-                latest.title === "Thinking"),
-          )
-        : items.filter((s) => s.lines?.length);
-    for (const step of shown) {
-      const detail =
-        !expanded && step.title === "Running command"
-          ? safe(commandPreview(String(step.detail || "")))
-          : activityDetail(step, safe);
-      if (step.title === "Progress") {
-        write(chalk.dim("│ ") + safe(step.detail), 2);
-        continue;
-      }
-      if (step.title === "Thinking") {
+    const groups = groupActivitySteps(items);
+    const baseName = (s) =>
+      String(s || "").split(/[\\/]/).pop() || String(s || "");
+    for (let gi = 0; gi < groups.length; gi++) {
+      const g = groups[gi];
+      const isLast = gi === groups.length - 1;
+      const first = g.items[0];
+      const last = g.items[g.items.length - 1];
+
+      if (g.kind === "think") {
+        const detail = activityDetail(last, safe);
         if (!current && !detail) continue;
-        if (expanded && !detail && step !== latest) continue;
         const summary = expanded
           ? detail
           : detail
               .replace(/\s+/g, " ")
               .trim()
-              .slice(-Math.max(12, width - 20));
+              .slice(-Math.max(12, width - 22));
         write(
           chalk.dim("│ ") +
-            ink("Thinking…") +
+            ink("Thinking") +
             (summary ? "  " + chalk.dim(summary) : ""),
           2,
         );
         continue;
       }
-      const verb = verbs[step.title] || safe(step.title);
+
+      if (g.kind === "read") {
+        const label =
+          g.items.length === 1
+            ? baseName(first.detail) || "1 file"
+            : `${g.items.length} files`;
+        write(
+          chalk.dim("│ ") +
+            (current && isLast ? ink("Read") : chalk.dim("Read")) +
+            "  " +
+            safe(label) +
+            (!expanded && g.items.length > 1 ? chalk.dim("   Ctrl+T") : ""),
+          2,
+          120,
+        );
+        if (expanded) {
+          for (const it of g.items)
+            write(chalk.dim("  " + activityDetail(it, safe)), 4, 116);
+        }
+        continue;
+      }
+
+      if (g.kind === "edit") {
+        const verb = first.title === "File removed" ? "Removed" : "Edited";
+        const stats = g.counts
+          ? "  " +
+            (g.counts.added ? chalk.green("+" + g.counts.added) + " " : "") +
+            (g.counts.removed ? chalk.red("-" + g.counts.removed) : "")
+          : "";
+        write(
+          chalk.dim("│ ") +
+            ink(verb) +
+            "  " +
+            safe(baseName(first.detail)) +
+            stats,
+          2,
+          120,
+        );
+        if (expanded || current) {
+          for (const line of (expanded ? first.lines : first.lines?.slice(0, 8)) || [])
+            write(
+              (line.startsWith("+") ? chalk.green : chalk.red)(safe(line)),
+              5,
+              116,
+            );
+          if (!expanded && first.lines?.length > 8)
+            write(
+              chalk.dim("… " + (first.lines.length - 8) + " more lines   Ctrl+T"),
+              5,
+            );
+        }
+        continue;
+      }
+
+      if (g.kind === "run") {
+        const detail = expanded
+          ? activityDetail(first, safe)
+          : safe(commandPreview(String(first.detail || "")));
+        write(
+          chalk.dim("│ ") +
+            (current && isLast ? ink("Running") : chalk.dim("Ran")) +
+            (detail ? "  " + detail : ""),
+          2,
+          120,
+        );
+        continue;
+      }
+
+      const verb = verbs[first.title] || safe(first.title);
+      const detail = activityDetail(last, safe);
       write(
         chalk.dim("│ ") +
-          (step.lines || (current && step === latest)
-            ? ink(verb)
-            : chalk.dim(verb)) +
+          (current && isLast ? ink(verb) : chalk.dim(verb)) +
           (detail ? "  " + detail : ""),
         2,
         120,
       );
-      for (const line of (expanded ? step.lines : step.lines?.slice(0, 12)) ||
-        [])
-        write(
-          (line.startsWith("+") ? chalk.green : chalk.red)(safe(line)),
-          5,
-          116,
-        );
-      if (!expanded && step.lines?.length > 12)
-        write(
-          chalk.dim("… " + (step.lines.length - 12) + " more lines   Ctrl+T"),
-          5,
-        );
     }
   };
   for (const e of log) {

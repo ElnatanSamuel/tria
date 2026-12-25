@@ -1,19 +1,26 @@
 import { envFor } from "./profiles.mjs";
 import { spawn } from "../core/process.mjs";
+import { stopGroup } from "../core/controls.mjs";
 import { createInterface } from "node:readline";
 export function account(method, signal) {
   return new Promise((resolve, reject) => {
     const p = spawn("codex", ["app-server"], {
       signal,
+      detached: process.platform !== "win32",
       env: envFor("codex"),
       stdio: ["pipe", "pipe", "pipe"],
     });
     let error = "";
+    let settled = false;
     p.stderr.on("data", (x) => (error = (error + x).slice(-2000)));
     const timer = setTimeout(() => done(null, "Codex timed out"), 12000);
+    const rl = createInterface({ input: p.stdout });
     function done(result, err) {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      p.kill();
+      rl.close();
+      stopGroup(p);
       err ? reject(Error(err)) : resolve(result);
     }
     p.on("error", (e) => done(null, e.message));
@@ -27,7 +34,7 @@ export function account(method, signal) {
     );
     p.stdin.on("error", () => {});
     const send = (o) => p.stdin.write(JSON.stringify(o) + "\n");
-    createInterface({ input: p.stdout }).on("line", (line) => {
+    rl.on("line", (line) => {
       let o;
       try {
         o = JSON.parse(line);

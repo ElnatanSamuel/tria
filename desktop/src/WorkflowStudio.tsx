@@ -52,6 +52,13 @@ const presets: {
     instruction: "Implement the requested changes and run relevant tests.",
   },
   {
+    id: "frontend",
+    label: "Frontend Polish",
+    write: true,
+    role: "code",
+    instruction: "Token-lean UI pass: strip UI bloat and generic boilerplate, refine hierarchy, typography, spacing, contrast, and keyboard/ARIA accessibility, then verify the build.",
+  },
+  {
     id: "qa",
     label: "QA",
     write: false,
@@ -291,10 +298,21 @@ export function WorkflowStudio({
 
   async function handleImport() {
     try {
-      const res = await call<{ name: string; steps: StudioStep[] }>(
-        "workflow.import",
-        { raw: importText, commit: true },
-      );
+      let res: { name: string; steps: StudioStep[] };
+      try {
+        res = await call<{ name: string; steps: StudioStep[] }>(
+          "workflow.import",
+          { raw: importText, commit: true },
+        );
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (!msg.startsWith("Workflow already exists:")) throw e;
+        if (!window.confirm(`${msg}. Overwrite it?`)) return;
+        res = await call<{ name: string; steps: StudioStep[] }>(
+          "workflow.import",
+          { raw: importText, commit: true, overwrite: true },
+        );
+      }
       setOriginal(res.name);
       setName(res.name);
       setSteps(res.steps);
@@ -340,7 +358,6 @@ export function WorkflowStudio({
               {toast.text}
             </span>
           )}
-          {original&&!dirty&&<button className="studio-btn sm primary" disabled={locked} onClick={()=>{close();run("/"+original+" ")}}>Use in chat</button>}
           <button
             className={`studio-btn sm ${dirty || !original ? "primary" : ""}`}
             disabled={!canSave}
@@ -620,7 +637,7 @@ export function WorkflowStudio({
                     }}
                   >
                     <option value="">Custom</option>
-                    <optgroup label="Agents">{studio.specialists.map(sp=><option key={sp.name} value={"/"+sp.name}>/{sp.name}</option>)}</optgroup>
+                    <optgroup label="Specialists">{studio.specialists.map(sp=><option key={sp.name} value={"/"+sp.name}>/{sp.name}</option>)}</optgroup>
                     {presets.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.label}

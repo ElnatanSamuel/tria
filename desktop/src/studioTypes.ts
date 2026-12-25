@@ -52,6 +52,9 @@ export type StudioSettings = {
   supportedModes: string[];
   modes: Record<string, string>;
   improve: "off" | "preview" | "always";
+  pipelineSuggestions: boolean;
+  economyMode: boolean;
+  autoModel?: boolean;
   firstRun:boolean;
   tokenBudget: number;
   leanAgy: boolean;

@@ -20,7 +20,7 @@ export function permissionKey(tool, details) {
       .map((x) => String(x || "").trim())
       .filter(Boolean)
       .sort();
-    if (paths.length) return "files:" + paths.join(",");
+    if (paths.length) return "files:" + JSON.stringify(paths);
   }
   if (details && typeof details === "object") {
     const raw = [];
@@ -34,7 +34,7 @@ export function permissionKey(tool, details) {
       for (const k of keys) if (src[k]) raw.push(src[k]);
     }
     const paths = [...new Set(raw.map((x) => String(x || "").trim()).filter(Boolean))].sort();
-    if (paths.length) return "files:" + paths.join(",");
+    if (paths.length) return "files:" + JSON.stringify(paths);
   }
   const title =
     typeof details === "object" && details?.title ? details.title : "";
@@ -83,8 +83,9 @@ export function createPermissionGuard(db, save, onError) {
     revoke(scope, key) {
       if (scope === "session") sessionRules.delete(key);
       else if (scope === "always") {
+        const prev = db.approvals;
         db.approvals = db.approvals.filter((x) => x !== key);
-        persist();
+        if (!persist()) db.approvals = prev;
       }
     },
     clearAll() {

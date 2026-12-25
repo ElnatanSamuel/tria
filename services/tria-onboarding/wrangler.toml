@@ -1,0 +1,8 @@
+name = "tria-onboarding"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tria-onboarding-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"

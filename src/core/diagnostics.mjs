@@ -6,6 +6,8 @@ import { execTool } from "../core/process.mjs";
 import { detect } from "../agents/providers.mjs";
 import { envFor, gatewayConfigured } from "../agents/profiles.mjs";
 import { mcpArgs, redact } from "./tools.mjs";
+import { listProfiles } from "./keychain.mjs";
+import { validateBaseUrl } from "../agents/registry.mjs";
 
 export function advice(error) {
   const output = redact(error?.message || error);
@@ -17,6 +19,8 @@ export function advice(error) {
       flag[0].trim().slice(0, 300) + "\nRun /doctor to check CLI compatibility."
     );
   const msg = output.slice(-800);
+  if (/session not found|could not resume Antigravity/i.test(msg))
+    return msg.includes("/detach") ? msg : msg + "\nUse /detach to start a fresh provider thread.";
   const hint = /ENOENT|not found/i.test(msg)
     ? "Run /doctor and check the CLI is on PATH."
     : /unauth|sign.in|login|401|403/i.test(msg)
@@ -30,6 +34,54 @@ export function advice(error) {
             : "";
   return [msg, hint].filter(Boolean).join("\n");
 }
+export async function probeEndpoint({ baseUrl, apiKey, model, fetchImpl = fetch, signal, localOnly = false } = {}) {
+  let safeBase;
+  try {
+    safeBase = validateBaseUrl(baseUrl, { requireAuth: Boolean(apiKey), localOnly });
+  } catch (e) {
+    return { ok: false, kind: "routing", message: e.message || "Invalid base URL." };
+  }
+  const target = new URL("models", safeBase.endsWith("/") ? safeBase : safeBase + "/").href;
+  const timeout = AbortSignal.timeout(10000);
+  const reqSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  try {
+    const res = await fetchImpl(target, {
+      method: "GET",
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      redirect: "error",
+      signal: reqSignal,
+    });
+    if (res.status === 401 || res.status === 403)
+      return { ok: false, kind: "auth", status: res.status, message: "Authentication rejected (check API key)." };
+    if (res.status === 402 || res.status === 429)
+      return { ok: false, kind: "billing", status: res.status, message: "Billing, quota, or rate limit error." };
+    if (res.status === 404)
+      return { ok: false, kind: "routing", status: res.status, message: "Endpoint route not found (404)." };
+    if (!res.ok)
+      return { ok: false, kind: "routing", status: res.status, message: `HTTP ${res.status} from endpoint.` };
+    let body;
+    try {
+      body = await res.json();
+    } catch {
+      return { ok: false, kind: "format", status: res.status, message: "Endpoint did not return valid JSON." };
+    }
+    if (!body || !Array.isArray(body.data)) {
+      return { ok: false, kind: "format", status: res.status, message: "Unexpected response format (expected OpenAI-style { data: [] })." };
+    }
+    const hasModel = !model || body.data.some((m) => m?.id === model);
+    return {
+      ok: true,
+      kind: "ok",
+      status: res.status,
+      message: hasModel
+        ? `Connected (${body.data.length} models listed).`
+        : `Connected, but model "${model}" was not listed.`,
+    };
+  } catch (err) {
+    return { ok: false, kind: "routing", message: redact(err?.message || "Connection failed.") };
+  }
+}
+
 export async function doctor(signal) {
   const rows = [
     "Node " +
@@ -81,7 +133,7 @@ export async function doctor(signal) {
           cwd: os.tmpdir(),
           signal,
           timeout: 10000,
-          env: envFor(a),
+          env: envFor(a, os.tmpdir()),
           maxBuffer: 500000,
         });
         return stdout || stderr;
@@ -118,6 +170,13 @@ export async function doctor(signal) {
     "Custom Gateway (experimental) · " +
       (gatewayConfigured() ? "configured" : "off"),
   );
+  const profiles = listProfiles();
+  if (profiles.length) {
+    rows.push(
+      "API profiles · " +
+        profiles.map((p) => `${p.name} (${new URL(p.baseUrl).host})`).join(", "),
+    );
+  }
   return rows.join("\n");
 }
 

@@ -17,7 +17,7 @@ export function conditionFields(step) {
   return { after: "retry", retries: step.retries };
 }
 
-export async function nextAction(after, text, ask) {
+export async function nextAction(after, text, ask, evidence) {
   if (!after || after === "always") return "continue";
   if (after === "ask")
     return (
@@ -28,16 +28,24 @@ export async function nextAction(after, text, ask) {
         })
       ] || "stop"
     );
-  const verdict = text.trim().split(/\r?\n/).at(-1).trim();
-  let pass = verdict === "TRIA_PASS";
-  if (!pass && verdict !== "TRIA_FAIL") {
-    const pick = await ask({
-      title: "No clear verdict · how should this step count?",
-      details: text.slice(-600),
-      items: ["Stop workflow", "Clean", "Issues found"],
-    });
-    if (pick !== 1 && pick !== 2) return "stop";
-    pass = pick === 1;
+  let pass;
+  if (evidence && typeof evidence.status === "string") {
+    // Real command evidence overrides any model-reported TRIA_PASS/TRIA_FAIL.
+    if (evidence.status === "passed") pass = true;
+    else if (evidence.status === "failed") pass = false;
+    else return "stop";
+  } else {
+    const verdict = text.trim().split(/\r?\n/).at(-1).trim();
+    pass = verdict === "TRIA_PASS";
+    if (!pass && verdict !== "TRIA_FAIL") {
+      const pick = await ask({
+        title: "No clear verdict · how should this step count?",
+        details: text.slice(-600),
+        items: ["Stop workflow", "Clean", "Issues found"],
+      });
+      if (pick !== 1 && pick !== 2) return "stop";
+      pass = pick === 1;
+    }
   }
   if (after === "retry") return pass ? "continue" : "retry";
   if (after.endsWith(pass ? "Pass" : "Fail"))

@@ -1,5 +1,15 @@
+import { configureApi, apiInfo, disconnectApi } from "../agents/api.mjs";
 import {rtkConnections} from "./rtk-status.mjs";
 import { authState, logoutProvider } from "../agents/auth-state.mjs";
+import { isLocalEndpoint, PROVIDER_TEMPLATES, validateBaseUrl } from "../agents/registry.mjs";
+import {
+  listProfiles,
+  saveProfile,
+  deleteProfile,
+  setProfileSecret,
+  getProfileSecret,
+} from "../core/keychain.mjs";
+import { fetchOpenRouterUsage } from "../core/provider-usage.mjs";
 import { refreshProviders } from "../agents/engines.mjs";
 import fs from "node:fs";
 import os from "node:os";
@@ -21,10 +31,11 @@ import {
   ignoreHeader,
   policyFile,
 } from "../core/project.mjs";
-import { doctor, testMcp } from "../core/diagnostics.mjs";
+import { doctor, testMcp, probeEndpoint } from "../core/diagnostics.mjs";
 import {
   quotaGroups,
   usageReport,
+  promptSavings,
   usageSummary,
   providerUsage,
   totals,
@@ -37,12 +48,42 @@ import { agents, models, exec, quotaData } from "../agents/engines.mjs";
 import { claudeRoute, gatewayConfigured } from "../agents/profiles.mjs";
 import { providers } from "../agents/providers.mjs";
 import { execTool, resolveTool } from "../core/process.mjs";
-import { validName } from "./workflows.mjs";
+import { reservedWords, validName } from "./workflows.mjs";
 
 import { detectEditors } from "./editors.mjs";
 import { writeAtomic } from "../agents/manual.mjs";
 import { openTerminal } from "./desktop.mjs";
-import { whisperConfig } from "./whisper.mjs";
+import {
+  detectDatabases,
+  inspectDbSchema,
+  runDbQuery,
+  testLocalEndpoint,
+} from "../core/db-ops.mjs";
+import {
+  ciStatus,
+  detectDeployTargets,
+  gitBranches,
+  gitCreatePr,
+  gitMergeBranch,
+  gitPrePrFiles,
+  gitPrReadiness,
+  gitPruneWorktrees,
+  gitPush,
+  gitSafeCommit,
+  gitStatusTree,
+  gitSwitchBranch,
+  gitSyncMain,
+  gitWorktreeAdd,
+  gitWorktreeRemove,
+  writeCiWorkflow,
+  writeDeployWorkflow,
+} from "../core/git-ops.mjs";
+import {
+  DEPLOY_SERVICES,
+  connectedDeployAccounts,
+  recentDeployments,
+  runDeploy,
+} from "../core/deploy.mjs";
 export function voiceOptions(db) {
   const choices = [
     { id: "en", label: "Whisper · English", engine: "whisper" },
@@ -68,26 +109,6 @@ export function setAgyContext(db, session, minimal) {
   for (const key of Object.keys(session.native || {}))
     if (key.startsWith('["agy",')) delete session.native[key];
 }
-const reservedWords = [
-  ...Object.keys(commands),
-  ...Object.keys(settingsCommands),
-  ...agents,
-  "roles",
-  "role",
-  "settings",
-  "team",
-  "skill",
-  "model",
-  "md",
-  "snapshot",
-  "workflows",
-  "approve",
-  "reject",
-  "plan",
-  "skills",
-  "constructor",
-];
-
 function skillEntries(loadedSkills) {
   const cwd = path.resolve(process.cwd());
   const home = path.resolve(os.homedir());
@@ -192,6 +213,7 @@ export function studioSnapshot({
       guide: meta.guide || "",
       available: available.includes(id),
     })),
+    ...(apiInfo() ? [{ id:"api", label:"Chat Completions", installed:true, available:true, pkg:"",guide:"",route:apiInfo().host }] : []),
     {
       id: "free",
       label: "Custom Gateway",
@@ -218,6 +240,9 @@ export function studioSnapshot({
       supportedModes: supported(agent),
       modes,
       improve: db.improve || "off",
+      pipelineSuggestions: db.pipelineSuggestions !== false,
+      economyMode: Boolean(db.economyMode),
+      autoModel: Boolean(db.autoModel),
       tokenBudget: db.tokenBudget || 0,
       leanAgy: Boolean(db.leanAgy),
       audioRouting: Boolean(db.audioRouting),
@@ -270,6 +295,19 @@ function cleanStep(raw, loadedSkills, allowFollowCurrent = false) {
   };
 }
 
+function cleanModel(value) {
+  const model = value === "default" ? "" : String(value ?? "").trim();
+  if (model && (model.startsWith("-") || /[\x00-\x1f\x7f]/.test(model)))
+    throw Error("Invalid model ID.");
+  return model;
+}
+function cleanEffort(value) {
+  const effort = String(value ?? "").trim();
+  if (effort && !/^[a-z]+$/.test(effort))
+    throw Error("Invalid effort level.");
+  return effort;
+}
+let rtkInstallAbort = null;
 const cleanName = (value) =>
   String(value || "")
     .trim()
@@ -305,6 +343,19 @@ export async function handleStudioAction(msg, ctx) {
   };
   try {
     const action = msg.action;
+    if (action === "api.configure" || action === "api.disconnect") {
+      if(ctx.busy) throw Error("Finish the current task first.");
+      if(action==="api.disconnect") disconnectApi();
+      else configureApi({base:msg.base,model:msg.model,key:msg.secret});
+      modelLists.delete("api");
+      refreshProviders();
+      if (apiInfo()) {
+        db.choices.api=apiInfo().model;
+        switchTo("api");
+      } else if(agent==="api" && installed.some(a=>a!=="free")) switchTo(installed.find(a=>a!=="free"));
+      sync();
+      return reply(true,null);
+    }
     if (action === "auth.open") {
       const id = msg.provider;
       if (ctx.busy || !Object.hasOwn(providers, id))
@@ -417,6 +468,8 @@ export async function handleStudioAction(msg, ctx) {
       if (parsed.steps[0]?.after === "retry")
         throw Error("Step 1 cannot retry a previous step.");
       if (msg.commit) {
+        if (Object.hasOwn(db.flows, parsed.name) && !msg.overwrite)
+          throw Error("Workflow already exists: /" + parsed.name);
         db.flows[parsed.name] = parsed.steps;
         safeSave();
         sync();
@@ -522,7 +575,7 @@ export async function handleStudioAction(msg, ctx) {
       if (p.model !== undefined) {
         const a = String(p.modelAgent || p.agent || agent);
         if (!installed.includes(a)) throw Error("CLI not installed: " + a);
-        const model = p.model === "default" ? "" : String(p.model).trim();
+        const model = cleanModel(p.model);
         db.choices[a] = model;
         if (model)
           db.recent[a] = [...new Set([model, ...(db.recent[a] || [])])].slice(
@@ -531,16 +584,14 @@ export async function handleStudioAction(msg, ctx) {
           );
         if (p.effort !== undefined) {
           db.efforts ??= {};
-          db.efforts[effortKey(a, model)] = String(p.effort || "").trim();
+          db.efforts[effortKey(a, model)] = cleanEffort(p.effort);
         }
         rememberChoice(a, { model });
         safeSave();
       } else if (p.effort !== undefined) {
         const a = String(p.effortAgent || agent);
         const model = db.choices[a] || "";
-        const effort = String(p.effort || "").trim();
-        if (effort && !/^[a-z]+$/.test(effort))
-          throw Error("Invalid effort level.");
+        const effort = cleanEffort(p.effort);
         db.efforts ??= {};
         db.efforts[effortKey(a, model)] = effort;
         rememberChoice(a, { model });
@@ -564,8 +615,8 @@ export async function handleStudioAction(msg, ctx) {
         db.roles ??= {};
         db.roles[role] = {
           a,
-          model: model === "default" ? "" : String(model || "").trim(),
-          effort: String(effort || "").trim(),
+          model: cleanModel(model),
+          effort: cleanEffort(effort),
         };
         safeSave();
       }
@@ -578,6 +629,18 @@ export async function handleStudioAction(msg, ctx) {
         if (!["off", "preview", "always"].includes(p.improve))
           throw Error("Choose off, preview or always.");
         db.improve = p.improve;
+        safeSave();
+      }
+      if (p.pipelineSuggestions !== undefined) {
+        db.pipelineSuggestions = Boolean(p.pipelineSuggestions);
+        safeSave();
+      }
+      if (p.economyMode !== undefined) {
+        db.economyMode = Boolean(p.economyMode);
+        safeSave();
+      }
+      if (p.autoModel !== undefined) {
+        db.autoModel = Boolean(p.autoModel);
         safeSave();
       }
       if (p.tokenBudget !== undefined) {
@@ -665,6 +728,8 @@ export async function handleStudioAction(msg, ctx) {
       return reply(true, null);
     }
     if (action === "approvals.revoke") {
+      if (ctx.busy)
+        throw Error("Finish the current task before revoking approvals.");
       const key = String(msg.key || "");
       ctx.permissionGuard.revoke(
         msg.scope === "session" ? "session" : "always",
@@ -674,6 +739,8 @@ export async function handleStudioAction(msg, ctx) {
       return reply(true, null);
     }
     if (action === "approvals.clear") {
+      if (ctx.busy)
+        throw Error("Finish the current task before revoking approvals.");
       ctx.permissionGuard.clearAll();
       sync();
       return reply(true, null);
@@ -690,8 +757,8 @@ export async function handleStudioAction(msg, ctx) {
       });
     }
     if (action === "rule.write") {
-      if (ctx.access === "plan")
-        throw Error("Leave Plan mode before editing rule files.");
+      if (ctx.access === "plan" || ctx.busy)
+        throw Error("Finish the task and leave Plan mode before editing rule files.");
       const name = String(msg.name || "");
       if (!rules.includes(name)) throw Error("Unknown rule file.");
       if (policy().blocked(name)) throw Error("Excluded by .triaignore.");
@@ -705,6 +772,64 @@ export async function handleStudioAction(msg, ctx) {
       writeAtomic(name, content, stat ? stat.mode & 0o777 : 0o600);
       sync();
       return reply(true, { name });
+    }
+    if (action === "file.preview") {
+      const raw = String(msg.path || "").trim();
+      if (!raw) throw Error("File path required.");
+      const root = fs.realpathSync(path.resolve(process.cwd()));
+      const tmpRoot = fs.realpathSync(os.tmpdir());
+      const candidate = path.resolve(root, raw);
+      const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
+      if (!stat || !stat.isFile()) throw Error("Not a regular file.");
+      const real = fs.realpathSync(candidate);
+      const inProject = real === root || real.startsWith(root + path.sep);
+      const isE2eArtifact =
+        real.startsWith(tmpRoot + path.sep) &&
+        /^tria-e2e-[a-zA-Z0-9_-]+$/.test(path.basename(path.dirname(real)));
+      if (!inProject && !isE2eArtifact)
+        throw Error("Can only preview files inside the current project.");
+      const rel = inProject ? path.relative(root, real) : real;
+      if (inProject && policy().blocked(rel)) throw Error("Excluded by .triaignore.");
+      const ext = path.extname(real).toLowerCase();
+      const imageMimes = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".bmp": "image/bmp",
+        ".ico": "image/x-icon",
+      };
+      const videoMimes = {
+        ".mp4": "video/mp4",
+        ".webm": "video/webm",
+        ".mov": "video/quicktime",
+        ".m4v": "video/mp4",
+      };
+      if (Object.hasOwn(imageMimes, ext)) {
+        if (stat.size > 10 * 1024 * 1024)
+          throw Error("Image is too large to preview (>10 MB).");
+        const mediaUrl =
+          "data:" +
+          imageMimes[ext] +
+          ";base64," +
+          fs.readFileSync(real).toString("base64");
+        return reply(true, { path: rel, content: "", mediaUrl, mediaKind: "image" });
+      }
+      if (Object.hasOwn(videoMimes, ext)) {
+        if (stat.size > 25 * 1024 * 1024)
+          throw Error("Video is too large to preview (>25 MB).");
+        const mediaUrl =
+          "data:" +
+          videoMimes[ext] +
+          ";base64," +
+          fs.readFileSync(real).toString("base64");
+        return reply(true, { path: rel, content: "", mediaUrl, mediaKind: "video" });
+      }
+      if (stat.size > 128000) throw Error("File is too large to preview (>128 KB).");
+      const content = readDoc(real, 128000);
+      if (content.includes("\0")) throw Error("Binary files cannot be previewed.");
+      return reply(true, { path: rel, content });
     }
     if (action === "ignore.read") return reply(true, exclusionSettings());
     if (action === "ignore.write") {
@@ -723,6 +848,81 @@ export async function handleStudioAction(msg, ctx) {
       writeAtomic(policyFile, content, stat ? stat.mode & 0o777 : 0o600);
       sync();
       return reply(true, exclusionSettings());
+    }
+    if (action === "privacy.localOnly") {
+      const next = Boolean(msg.enabled);
+      if (Boolean(db.localOnly) !== next) {
+        db.localOnly = next;
+        save();
+      }
+      return reply(true, { localOnly: next });
+    }
+    if (action === "profiles.list") {
+      return reply(true, {
+        templates: PROVIDER_TEMPLATES.filter((t) => t.adapter !== "cli").map(
+          ({ id, label, baseUrl, auth, keyEnv }) => ({
+            id,
+            label,
+            baseUrl,
+            auth,
+            keyEnv: keyEnv || "",
+          }),
+        ),
+        profiles: listProfiles(),
+      });
+    }
+    if (action === "profiles.save") {
+      validateBaseUrl(msg.baseUrl, {
+        requireAuth: msg.auth !== "none",
+        localOnly: Boolean(db.localOnly || msg.localOnly),
+      });
+      const saved = saveProfile({
+        name: msg.name,
+        template: msg.template,
+        baseUrl: msg.baseUrl,
+        model: msg.model,
+        auth: msg.auth,
+        keyEnv: msg.keyEnv,
+      });
+      if (msg.apiKey && saved.auth !== "none") {
+        setProfileSecret(saved.name, String(msg.apiKey));
+      }
+      return reply(true, saved);
+    }
+    if (action === "profiles.remove") {
+      return reply(true, deleteProfile(String(msg.name || "")));
+    }
+    if (action === "profiles.test") {
+      const profile = listProfiles().find((p) => p.name === msg.name);
+      if (!profile) throw Error("Profile not found.");
+      validateBaseUrl(profile.baseUrl, {
+        requireAuth: profile.auth !== "none",
+        localOnly: Boolean(db.localOnly || msg.localOnly),
+      });
+      let apiKey = msg.apiKey || (profile.keyEnv ? process.env[profile.keyEnv] : "") || "";
+      if (!apiKey && profile.auth !== "none") {
+        try {
+          apiKey = getProfileSecret(profile.name);
+        } catch {}
+      }
+      return reply(
+        true,
+        await probeEndpoint({
+          baseUrl: profile.baseUrl,
+          apiKey,
+          model: profile.model,
+        }),
+      );
+    }
+    if (action === "profiles.usage") {
+      if (db.localOnly || msg.localOnly)
+        throw Error("Local-only privacy mode blocks remote OpenRouter usage requests.");
+      const profile = listProfiles().find((p) => p.name === msg.name);
+      if (!profile || profile.template !== "openrouter")
+        throw Error("Usage lookup is supported for OpenRouter profiles.");
+      let apiKey = (profile.keyEnv ? process.env[profile.keyEnv] : "") || "";
+      if (!apiKey) apiKey = getProfileSecret(profile.name);
+      return reply(true, await fetchOpenRouterUsage({ apiKey }));
     }
     if (action === "usage.limits") {
       const id = msg.provider;
@@ -747,6 +947,8 @@ export async function handleStudioAction(msg, ctx) {
       return reply(true, { output: out });
     }
     if (action === "mcp.add") {
+      if (ctx.busy || ctx.access === "plan")
+        throw Error("Finish the task and leave Plan mode before adding MCP servers.");
       const out = await mcp(
         mcpAgent,
         mcpArgs(
@@ -759,6 +961,8 @@ export async function handleStudioAction(msg, ctx) {
       return reply(true, { output: out });
     }
     if (action === "mcp.remove") {
+      if (ctx.busy || ctx.access === "plan")
+        throw Error("Finish the task and leave Plan mode before removing MCP servers.");
       const out = await mcp(
         mcpAgent,
         mcpArgs(mcpAgent, "remove", String(msg.name || "").trim()),
@@ -782,6 +986,11 @@ export async function handleStudioAction(msg, ctx) {
       try {({summary}=JSON.parse(await exec("rtk",["gain","--format","json"])));}
       catch { /* Configuration remains available without a tracking database. */ }
       return reply(true,{installed:true,summary,connected:rtkConnections()});
+    }
+    if (action === "rtk.cancel") {
+      rtkInstallAbort?.abort();
+      rtkInstallAbort = null;
+      return reply(true, { cancelled: true });
     }
     if (action === "rtk.configure") {
       const flags = {
@@ -807,10 +1016,18 @@ export async function handleStudioAction(msg, ctx) {
           !resolveTool("brew")
         )
           throw Error("Install RTK first.");
-        await execTool("brew", ["install", "rtk-ai/tap/rtk-oss"], {
-          cwd: os.homedir(),
-          timeout: 180000,
-        });
+        rtkInstallAbort?.abort();
+        const abort = new AbortController();
+        rtkInstallAbort = abort;
+        try {
+          await execTool("brew", ["install", "rtk-ai/tap/rtk-oss"], {
+            cwd: os.homedir(),
+            timeout: 180000,
+            signal: abort.signal,
+          });
+        } finally {
+          if (rtkInstallAbort === abort) rtkInstallAbort = null;
+        }
       }
       if(rtkConnections().includes(msg.provider))return reply(true,{configured:true});
       await execTool("rtk", ["init", "-g", ...flags[msg.provider]], {
@@ -818,6 +1035,175 @@ export async function handleStudioAction(msg, ctx) {
         timeout: 30000,
       });
       return reply(true,{configured:rtkConnections().includes(msg.provider)});
+    }
+    if (action === "git.overview") {
+      const [info, branches, ci, readiness, prePr] = await Promise.all([
+        gitStatusTree(process.cwd()),
+        gitBranches(process.cwd()).catch(() => []),
+        ciStatus(process.cwd(), { localOnly: Boolean(db.localOnly) }),
+        gitPrReadiness(process.cwd()),
+        gitPrePrFiles(process.cwd()).catch(() => ({ base: "HEAD", files: [] })),
+      ]);
+      return reply(true, {
+        ...info,
+        branches,
+        ci,
+        readiness,
+        prePr,
+        deployPresets: detectDeployTargets(process.cwd()),
+      });
+    }
+    if (action === "git.deployGenerate") {
+      if (ctx.access === "plan" || ctx.busy)
+        throw Error("Leave Plan mode before generating CI/CD workflows.");
+      const res = writeDeployWorkflow(process.cwd(), String(msg.target || "ci"), {
+        overwrite: Boolean(msg.overwrite),
+        access: ctx.access,
+      });
+      return reply(true, res);
+    }
+    if (action === "git.push") {
+      if (db.localOnly)
+        throw Error("Local-only privacy mode blocks pushing to remote.");
+      if (ctx.access === "plan" || ctx.busy || msg.confirm !== true)
+        throw Error("Confirm push outside Plan mode.");
+      return reply(true, await gitPush(process.cwd(), { access: ctx.access }));
+    }
+    if (action === "deploy.accounts") {
+      return reply(true, await connectedDeployAccounts(process.cwd()));
+    }
+    if (action === "deploy.connect") {
+      if (ctx.busy) throw Error("Finish the current task first.");
+      const id = String(msg.service || "");
+      const svc = DEPLOY_SERVICES.find((s) => s.id === id);
+      if (!svc) throw Error("Unknown service.");
+      const mode = msg.mode === "install" ? "install" : "login";
+      if (mode === "install" && msg.confirm !== true)
+        throw Error("Confirm installation first.");
+      await openTerminal({ deployService: id, mode });
+      return reply(true, null);
+    }
+    if (action === "deploy.recent") {
+      if (db.localOnly) return reply(true, []);
+      return reply(true, await recentDeployments(process.cwd()));
+    }
+    if (action === "deploy.run") {
+      if (db.localOnly)
+        throw Error("Local-only privacy mode blocks remote deployments.");
+      if (ctx.access === "plan" || ctx.busy || msg.confirm !== true)
+        throw Error("Confirm deployment outside Plan mode.");
+      return reply(
+        true,
+        await runDeploy(process.cwd(), String(msg.target || ""), {
+          env: msg.env === "production" ? "production" : "preview",
+          access: ctx.access,
+        }),
+      );
+    }
+    if (action === "git.prune") {
+      if (ctx.access === "plan" || ctx.busy)
+        throw Error("Leave Plan mode and finish the current task first.");
+      return reply(true, await gitPruneWorktrees(process.cwd()));
+    }
+    if (action === "git.sync") {
+      if (ctx.access === "plan" || ctx.busy)
+        throw Error("Leave Plan mode and finish the current task first.");
+      const res = await gitSyncMain(process.cwd(), msg.base || "");
+      sync();
+      return reply(true, res);
+    }
+    if (action === "git.switch") {
+      if (ctx.access === "plan" || ctx.busy)
+        throw Error("Leave Plan mode and finish the current task before switching branches.");
+      const branch = await gitSwitchBranch(
+        process.cwd(),
+        msg.branch,
+        Boolean(msg.create),
+      );
+      return reply(true, { branch });
+    }
+    if (action === "git.worktreeAdd") {
+      if (ctx.access === "plan" || ctx.busy)
+        throw Error("Leave Plan mode and finish the current task first.");
+      return reply(
+        true,
+        await gitWorktreeAdd(process.cwd(), msg.branch, {
+          includeEnv: Boolean(msg.includeEnv),
+        }),
+      );
+    }
+    if (action === "git.worktreeRemove") {
+      if (ctx.access === "plan" || ctx.busy)
+        throw Error("Leave Plan mode and finish the current task first.");
+      return reply(true, {
+        removed: await gitWorktreeRemove(process.cwd(), msg.path),
+      });
+    }
+    if (action === "git.commit") {
+      if (ctx.access === "plan" || ctx.busy)
+        throw Error("Leave Plan mode and finish the current task first.");
+      const commit = await gitSafeCommit(process.cwd(), msg.message, {
+        stageAll: msg.stageAll !== false,
+        access: ctx.access,
+      });
+      sync();
+      return reply(true, { commit });
+    }
+    if (action === "git.merge") {
+      if (ctx.access === "plan" || ctx.busy)
+        throw Error("Leave Plan mode and finish the current task first.");
+      const res = await gitMergeBranch(process.cwd(), msg.branch, {
+        target: msg.target,
+        squash: Boolean(msg.squash),
+        access: ctx.access,
+      });
+      sync();
+      return reply(true, res);
+    }
+    if (action === "git.createPr") {
+      if (db.localOnly)
+        throw Error("Local-only privacy mode blocks remote PR creation.");
+      if (ctx.access === "plan" || ctx.busy || msg.confirm !== true)
+        throw Error("Confirm PR creation outside Plan mode.");
+      const res = await gitCreatePr(process.cwd(), {
+        title: msg.title,
+        body: msg.body,
+        base: msg.base,
+        push: Boolean(msg.push),
+        access: ctx.access,
+      });
+      return reply(true, res);
+    }
+    if (action === "git.ciGenerate") {
+      if (ctx.access === "plan" || ctx.busy)
+        throw Error("Leave Plan mode before generating ci.yml.");
+      const res = writeCiWorkflow(process.cwd(), {
+        overwrite: Boolean(msg.overwrite),
+      });
+      return reply(true, res);
+    }
+    if (action === "db.overview") {
+      return reply(true, detectDatabases(process.cwd()));
+    }
+    if (action === "db.schema") {
+      return reply(true, await inspectDbSchema(process.cwd(), String(msg.target || "")));
+    }
+    if (action === "db.query") {
+      return reply(
+        true,
+        await runDbQuery(process.cwd(), String(msg.target || ""), String(msg.sql || ""), {
+          access: ctx.access,
+        }),
+      );
+    }
+    if (action === "db.httpTest") {
+      return reply(
+        true,
+        await testLocalEndpoint(String(msg.url || ""), {
+          method: msg.method,
+          body: msg.body,
+        }),
+      );
     }
     if (action === "usage.report") {
       return reply(true, {
@@ -841,6 +1227,7 @@ export async function handleStudioAction(msg, ctx) {
               t.usage?.claudeWindow?.resetsAt > Date.now() / 1000,
           )
           .sort((a, b) => b.at - a.at)[0]?.usage.claudeWindow,
+        savings: promptSavings(turns),
         summary: usageSummary(db.sessions || []),
         providers: providerUsage(
           db.sessions || [],

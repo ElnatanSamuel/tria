@@ -3,6 +3,43 @@ import { routePicker } from "./workflows.mjs";
 import { parallelProfiles } from "./specialists.mjs";
 import { schedule } from "../core/parallel.mjs";
 
+export function estimateComplexity(task, paths = []) {
+  const text = String(task || "");
+  if (
+    paths.length >= 3 ||
+    text.length > 260 ||
+    /\b(refactor|rewrite|migrate|redesign|architect(?:ure)?|security|audit|auth|database|schema|concurrency|parallel)\b/i.test(
+      text,
+    )
+  ) {
+    return {
+      weight: 2,
+      tier: "Heavy",
+      effort: "high",
+      reason: paths.length >= 3 ? `${paths.length} target paths` : "complex scope",
+    };
+  }
+  if (
+    paths.length <= 1 &&
+    /\b(typo|rename|copy|comment|docstring|format|lint|readme|changelog|css|style|color|icon|label)\b/i.test(
+      text,
+    )
+  ) {
+    return {
+      weight: 0,
+      tier: "Light",
+      effort: "low",
+      reason: "small targeted edit",
+    };
+  }
+  return {
+    weight: 1,
+    tier: "Normal",
+    effort: "medium",
+    reason: "standard task",
+  };
+}
+
 export function taskPaths(task, paths) {
   const tokens = paths
     ? paths.split(",")
@@ -122,20 +159,48 @@ export async function parallelMenu({
       if (parsed.team && Object.keys(parsed.team).length > 1)
         throw Error("Choose one specialist per task.");
       const profile = Object.values(parsed.team || {})[0];
-      const selection =
-        profile &&
-        available.includes(profile.a) &&
-        (await choose("Use specialist settings?", [
-          "Use " +
-            profile.a +
-            " / " +
-            (profile.model || "default") +
-            (profile.effort ? " · " + profile.effort : ""),
-          "Choose CLI and model",
-        ])) === 0
-          ? profile
-          : await route("Task " + (index + 1));
       const paths = taskPaths(parsed.task);
+      const suggestion = estimateComplexity(parsed.task, paths);
+      const suggestedAgent =
+        available.includes(db.roles?.code?.a)
+          ? db.roles.code.a
+          : available.includes(db.lastAgent)
+            ? db.lastAgent
+            : available[0];
+      const suggestedRoute = {
+        a: suggestedAgent,
+        model: db.choices?.[suggestedAgent] || "",
+        effort: suggestion.effort,
+      };
+      const selection =
+        profile && available.includes(profile.a)
+          ? (await choose("Use specialist settings?", [
+              "Use " +
+                profile.a +
+                " / " +
+                (profile.model || "default") +
+                (profile.effort ? " · " + profile.effort : ""),
+              "Choose CLI, model and effort",
+            ])) === 0
+            ? profile
+            : await route("Task " + (index + 1))
+          : (await choose(
+              "Task " + (index + 1) + " · Suggested: " + suggestion.tier,
+              [
+                "Use suggested · " +
+                  suggestedRoute.a +
+                  " / " +
+                  (suggestedRoute.model || "default") +
+                  " · " +
+                  suggestedRoute.effort +
+                  " (" +
+                  suggestion.reason +
+                  ")",
+                "Choose CLI, model and effort",
+              ],
+            )) === 0
+            ? suggestedRoute
+            : await route("Task " + (index + 1));
       jobs.push({
         write: true,
         instruction: "",
@@ -143,11 +208,7 @@ export async function parallelMenu({
         ...selection,
         task: parsed.task,
         paths,
-        weight:
-          paths.length >= 3 ||
-          /\b(refactor|rewrite|migrate|redesign)\b/i.test(parsed.task)
-            ? 2
-            : 1,
+        weight: suggestion.weight,
       });
       continue;
     }

@@ -1,6 +1,7 @@
 // Only commands whose handlers do not replace the active session or turn.
 const immediate = new Set([
   "/tools",
+  "/paste",
   "/fonts",
   "/settings",
   "/copy",
@@ -8,9 +9,12 @@ const immediate = new Set([
   "/files",
   "/help",
   "/tasks",
+  "/attach",
   "/transcribe",
+  "/record",
   "/voice",
   "/queue",
+  "/inject",
   "/stop",
   "/next",
   "/changes",

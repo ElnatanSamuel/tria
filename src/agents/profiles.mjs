@@ -4,7 +4,7 @@ import os from "node:os";
 export const root =
   process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
 // Inspect only endpoint metadata. Claude resolves authentication and settings precedence.
-export function claudeRoute() {
+export function claudeRoute(cwd = process.cwd()) {
   const urls = [
     process.env.ANTHROPIC_BASE_URL,
     process.env.ANTHROPIC_FOUNDRY_BASE_URL,
@@ -12,11 +12,11 @@ export function claudeRoute() {
   const hosts = new Set();
   if (process.env.CLAUDE_CODE_USE_BEDROCK) hosts.add("bedrock");
   if (process.env.CLAUDE_CODE_USE_VERTEX) hosts.add("vertex");
-  for (const f of [
-    path.join(root, "settings.json"),
-    path.join(root, "settings.local.json"),
-    ".claude/settings.json",
-    ".claude/settings.local.json",
+  for (const [f, projectLocal] of [
+    [path.join(root, "settings.json"), false],
+    [path.join(root, "settings.local.json"), false],
+    [path.join(cwd, ".claude", "settings.json"), true],
+    [path.join(cwd, ".claude", "settings.local.json"), true],
   ]) {
     if (!fs.existsSync(f)) continue;
     try {
@@ -25,10 +25,10 @@ export function claudeRoute() {
         return "unverified Claude settings";
       const raw = fs.readFileSync(f, "utf8");
       const data = JSON.parse(raw);
-      if (!path.isAbsolute(f) && data?.apiKeyHelper)
+      if (projectLocal && data?.apiKeyHelper)
         return "project apiKeyHelper (executes local command)";
       if (
-        !path.isAbsolute(f) &&
+        projectLocal &&
         (data?.env?.ANTHROPIC_AUTH_TOKEN || data?.env?.ANTHROPIC_API_KEY)
       )
         return "project Claude auth config";
@@ -58,14 +58,22 @@ export function claudeRoute() {
   }
   return [...hosts].join(", ");
 }
-export function gatewayConfigured() {
-  const route = claudeRoute();
-  return Boolean(route && route !== "unverified Claude settings");
+const projectWarningRoutes = new Set([
+  "project apiKeyHelper (executes local command)",
+  "project Claude auth config",
+]);
+export function gatewayConfigured(cwd = process.cwd()) {
+  const route = claudeRoute(cwd);
+  return Boolean(
+    route &&
+      route !== "unverified Claude settings" &&
+      !projectWarningRoutes.has(route),
+  );
 }
-export function envFor(a) {
+export function envFor(a, cwd = process.cwd()) {
   const env = { ...process.env };
   const secretEnv =
-    /^(?:AWS_|AZURE_|CLOUDFLARE_|DIGITALOCEAN_|DOCKER_|GH_TOKEN$|GITHUB_TOKEN$|GITLAB_TOKEN$|HF_TOKEN$|HUGGINGFACE_|NETLIFY_AUTH_TOKEN$|NODE_AUTH_TOKEN$|NPM_TOKEN$|PYPI_TOKEN$|SLACK_|STRIPE_|VERCEL_TOKEN$|DATABASE_URL$|GOOGLE_APPLICATION_CREDENTIALS$)/;
+    /^(?:AWS_|AZURE_|CLOUDFLARE_|DEEPSEEK_API_KEY$|DIGITALOCEAN_|DOCKER_|GH_TOKEN$|GITHUB_TOKEN$|GITLAB_TOKEN$|GROQ_API_KEY$|HF_TOKEN$|HUGGINGFACE_|MISTRAL_API_KEY$|NETLIFY_AUTH_TOKEN$|NODE_AUTH_TOKEN$|NPM_TOKEN$|OPENROUTER_API_KEY$|PYPI_TOKEN$|SLACK_|STRIPE_|TOGETHER_API_KEY$|VERCEL_TOKEN$|XAI_API_KEY$|DATABASE_URL$|GOOGLE_APPLICATION_CREDENTIALS$)/;
   for (const k of Object.keys(env)) if (secretEnv.test(k)) delete env[k];
   if (a !== "agy")
     for (const k of Object.keys(env))
@@ -86,13 +94,18 @@ export function envFor(a) {
   if (a !== "claude" && a !== "free") {
     for (const k of Object.keys(env)) if (/^ANTHROPIC_/.test(k)) delete env[k];
   } else {
-    const route = claudeRoute();
-    const custom = Boolean(route && route !== "unverified Claude settings");
+    const route = claudeRoute(cwd);
+    const custom = Boolean(
+      route &&
+        route !== "unverified Claude settings" &&
+        !projectWarningRoutes.has(route),
+    );
     if (a === "free" && !custom)
       throw Error(
         "No gateway detected. Use /claude for your standard Claude Code setup.",
       );
-    if (route) delete env.CLAUDE_CODE_OAUTH_TOKEN;
+    if (route && !projectWarningRoutes.has(route))
+      delete env.CLAUDE_CODE_OAUTH_TOKEN;
   }
   return env;
 }

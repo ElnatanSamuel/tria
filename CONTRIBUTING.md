@@ -13,4 +13,4 @@ Use simulated commands in tests. Never commit keys, transcripts or account data.
 
 ## Brand and startup checks
 
-The README uses the original PNG in assets/tria.png. brand.mjs contains the four-line Unicode version for terminals. Keep the mark within ten columns. Verify launch at 80 and 40 columns, with TRIA_LOGO=0, and after /clear. The terminal must not need a graphics protocol, network access or a PNG decoder.
+The README uses the SVG mark in desktop/src/logo.svg. brand.mjs contains the four-line Unicode version for terminals. Keep the mark within ten columns. Verify launch at 80 and 40 columns, with TRIA_LOGO=0, and after /clear. The terminal must not need a graphics protocol, network access or a PNG decoder.

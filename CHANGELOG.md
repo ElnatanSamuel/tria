@@ -1,0 +1,172 @@
+# Changelog
+
+All notable changes to **Tria** (`tria-main`) are recorded in this file.
+
+## [Unreleased]
+
+### Added
+- **Deploy Windows `spawnSync`, `localOnly` enforcement & clean-branch `/ship` fixes** (`src/core/deploy.mjs`, `src/ui/studio.mjs`, `src/ui/tria.jsx`, `desktop/src/ProviderAccounts.tsx`):
+  - Used `process.mjs`'s `spawnSync` in `deploy.mjs` (for Windows `npm.cmd` compatibility) and auto-installed missing deploy CLIs in `connectDeployService()`.
+  - Enforced `db.localOnly` across `git.push`, `git.createPr`, `deploy.recent`, `deploy.run`, and CLI post-`/ship`.
+  - Skipped the commit prompt in post-`/ship` when the branch working tree is already clean, and added a 5-second cooldown to `ProviderAccounts` `window.focus` refresh.
+- **One-click Install / Sign in for Deploy & Git Services + auto-refresh on focus** (`src/core/deploy.mjs`, `src/ui/studio.mjs`, `src/ui/tria.jsx`, `desktop/src/ProviderAccounts.tsx`, `desktop/src/GitPane.tsx`):
+  - Added `connectDeployService()` (`deploy.connect` RPC + `--desktop-terminal` handoff) to launch official CLI installs or browser logins (`gh`, `vercel`, `supabase`, `wrangler`, `flyctl`, `railway`) in Terminal.
+  - Added **Install…** / **Sign in** buttons and `window.focus` auto-refresh in Settings → Providers & Auth (`ProviderAccounts.tsx`), plus just-in-time connect prompts in `/ship` (`tria.jsx`) and Desktop's `GitPane.tsx`.
+- **Full `/ship` Push/PR/Deploy flow, Supabase support, Connected Deploy Services & Recent Deployments** (`src/core/deploy.mjs`, `src/core/git-ops.mjs`, `src/ui/studio.mjs`, `src/ui/tria.jsx`, `desktop/src/ProviderAccounts.tsx`, `desktop/src/GitPane.tsx`):
+  - Added `src/core/deploy.mjs` (`connectedDeployAccounts`, `recentDeployments`, `runDeploy`) using official local CLIs (`gh`, `vercel`, `supabase`, `wrangler`, `flyctl`, `railway`) with zero plaintext token storage.
+  - Added Supabase (`supabase/config.toml`) and Railway (`railway.json`/`railway.toml`) deploy presets + GitHub Actions templates, `gitPush()`, and post-`/ship` interactive **Commit + Push + PR / Deploy** confirmation flow.
+  - Added **Connected Deploy & Git Services** in Settings → Providers & Auth (`ProviderAccounts.tsx`), and **Push**, **Live Deploy** (Preview/Production), and **Recent Deployments** in Desktop's `GitPane.tsx`.
+- **Component modularization, CLI `/attach` cap fix, CLI ASCII charts, scripted E2E, `/git ship` & unit tests** (`desktop/src/GitPane.tsx`, `desktop/src/DbPane.tsx`, `desktop/src/components.tsx`, `src/ui/tria.jsx`, `src/ui/links.mjs`, `src/ui/git-menu.mjs`, `tests/unit-new-modules.test.mjs`):
+  - Fixed `/attach` cap in `src/ui/tria.jsx` to use `MAX_ATTACHMENTS` (`10`) instead of hardcoded `4`, and added `tria-e2e.json` / `[spec.json]` step-file support to `/preview e2e`.
+  - Extracted `GitPane.tsx` (with 1-click **Ship PR**) and `DbPane.tsx` out of `desktop/src/components.tsx`, added full CLI `/git` parity (`Sync main`, `Prune`, `Squash merge`, `Create PR`, `/git ship`) in `git-menu.mjs`, and added Unicode bar chart rendering (`renderAsciiCharts`) in `links.mjs`.
+  - Added offline unit tests in `tests/unit-new-modules.test.mjs` covering `git-ops.mjs`, `db-ops.mjs`, `task-scope.mjs`, and `prompts.mjs`.
+- **Final audit polish (`account.mjs`, CLI `Status`, `EffortPopover`)** (`src/agents/account.mjs`, `src/ui/tria.jsx`, `desktop/src/components.tsx`):
+  - Added a `settled` guard and `rl.close()` cleanup in `account()` (`src/agents/account.mjs`).
+  - Added a `· Eco` indicator to the CLI `Status` bar when `/economy` is active and clamped `EffortPopover` horizontally for narrow center panes.
+- **Atomic `revertAll` handler (`undoAll`) for Desktop `Changes`** (`src/core/changes.mjs`, `src/ui/tria.jsx`, `desktop/src/main.tsx`):
+  - Replaced parallel per-file `revert` dispatches in `revertAll` with a single `revertAll` worker message backed by `undoAll(session)` so all reversible files in a run are restored cleanly without overlapping confirmation dialogs.
+- **DB credential/SQLite-ignore hardening, E2E temp preview access & squash-merge secret scan** (`src/core/db-ops.mjs`, `src/ui/studio.mjs`, `src/ui/tria.jsx`, `src/core/git-ops.mjs`):
+  - Moved `psql` connection string from `argv` to `PGDATABASE` env, formatted Postgres query output as Markdown tables, blocked `PRAGMA ... =` writes in read-only mode, and enforced `.triaignore` in `resolveSqlitePath()`.
+  - Allowed `file.preview` to read verified `tria-e2e-*` screenshot/video artifacts in `os.tmpdir()` and used `stageAttachment()` in `/preview e2e`.
+  - Added `scanStagedSecrets()` to squash-merges in `gitMergeBranch()` and pinned `setup-flyctl@1.5` in generated Fly.io workflows.
+- **Revert all button, `/preview e2e` video hook, inline SVG/Chart rendering & `/db` Database Workbench** (`desktop/src/components.tsx`, `desktop/src/main.tsx`, `desktop/src/Message.tsx`, `src/core/db-ops.mjs`, `src/ui/db-menu.mjs`, `src/core/commands.mjs`, `src/ui/tria.jsx`, `src/ui/studio.mjs`):
+  - Added a 2-step **Revert all** button in Desktop's `Changes` pane (`components.tsx`, `main.tsx`).
+  - Wired `/preview e2e <url|cmd>` in `tria.jsx` to run `startPreview` + `runE2E` and post the final screenshot + `.webm` video recording into chat.
+  - Added zero-dependency inline SVG chart rendering (` ```chart ` bar/line/pie), safe static ` ```svg ` previews, and formatted ` ```mermaid ` cards in `Message.tsx`.
+  - Added `src/core/db-ops.mjs`, `/db` (`src/ui/db-menu.mjs`), `db.*` studio RPCs, and Desktop's **DB** tab for local SQLite (`node:sqlite`) & Postgres (`psql`) schema inspection, read-only SQL queries (rendered as Markdown tables), ORM detection, and local HTTP endpoint testing.
+- **Color-coded file-change approval preview & compact `FilesChangedCard` in Desktop chat** (`desktop/src/components.tsx`, `desktop/src/main.tsx`):
+  - Upgraded `QuestionBox` to render diff/code details with line numbers and green/red `+`/`-` highlights plus `Skip Esc` and `Select ↵` action buttons.
+  - Added a clean `FilesChangedCard` at the end of Desktop chat runs showing `N files changed` with clickable `+added / −removed` file links (capped at 7 rows with a `See N more files…` toggle, and no inline revert button).
+- **Segmented Effort Slider & Eco Mode Popover** (`desktop/src/components.tsx`, `desktop/src/main.tsx`):
+  - Replaced the modal effort picker with an inline `EffortPopover` above the Desktop composer footer featuring the current Model link, a green-filled segmented Effort slider (clickable dots + keyboard `ArrowLeft`/`ArrowRight` + `Escape`), an **Eco mode** toggle switch, and a green leaf indicator when Eco mode is active.
+- **API `reasoning_effort` support & Economy Mode effort capping** (`src/agents/effort.mjs`, `src/agents/api.mjs`, `src/core/workflow.mjs`):
+  - Enabled `low` / `medium` / `high` effort selection for `api` models in `levels("api")` and passed `reasoning_effort` in `apiTurn()` (with automatic HTTP 400 fallback for servers/models that do not accept `reasoning_effort`).
+  - Updated `runWorkflow()` so Economy Mode caps `high`/`xhigh`/`max`/`ultra` effort down to `medium` (and defaults unset `api` effort to `low`).
+- **Low-usage Economy Mode prompt** (`desktop/src/main.tsx`):
+  - Added a 1-click **Economy mode** button directly on Desktop's low-quota `limit-warn` banner whenever `economyMode` is off.
+- **Economy Mode (`/economy` & Desktop Settings toggle)** (`src/core/prompts.mjs`, `src/core/workflow.mjs`, `src/core/commands.mjs`, `src/ui/tria.jsx`, `src/ui/studio.mjs`, `desktop/src/studioTypes.ts`, `desktop/src/SettingsStudio.tsx`):
+  - Added `compactPromptText()` and `economy` prompt budgets in `promptFor()` (`1,500 B` prior chat / `8,000 B` workflow handoff / 2 recent turns), forced `leanAgy`, and skipped redundant `projectTree` when `record` already exists.
+  - Added `/economy` slash command in CLI/Desktop and an **Economy mode (token saver)** toggle in Desktop General Settings.
+- **Targeted Pre-PR Audit Gate & Deploy CI/CD Presets with Secrets Checklist** (`src/core/git-ops.mjs`, `src/ui/studio.mjs`, `src/ui/git-menu.mjs`, `src/ui/tria.jsx`, `desktop/src/components.tsx`):
+  - Added `gitPrePrFiles()` and 1-click **"Audit touched files (/ship)"** actions in `/git` and Desktop's `Git` tab to audit and fix only the files changed on the current branch before pushing/opening a PR.
+  - Added `detectDeployTargets()` and `writeDeployWorkflow()` supporting PR Quality Gate (`ci.yml`), Vercel (`deploy-vercel.yml`), Cloudflare (`deploy-cf.yml`), Fly.io (`deploy-fly.yml`), Docker GHCR (`docker.yml`), and Tagged Release (`release.yml`), paired with a guided GitHub Repo Secrets checklist.
+- **Pipeline suggestions toggle in Settings** (`src/ui/tria.jsx`, `src/ui/studio.mjs`, `desktop/src/studioTypes.ts`, `desktop/src/SettingsStudio.tsx`):
+  - Added `pipelineSuggestions` (defaulting to **On**, `db.pipelineSuggestions !== false`) in `studio.mjs`, `tria.jsx`, and Desktop General Settings so users can disable 1-click app/feature pipeline prompts anytime.
+- **Zero-token App/Feature pipeline suggestions, `mobile-dev` specialist & full `/ship` audit-fix-polish loop** (`src/core/task-scope.mjs`, `src/core/presets.mjs`, `src/ui/specialists.mjs`, `src/ui/tria.jsx`):
+  - Added `classifyTaskScope()` (`src/core/task-scope.mjs`) to detect multi-domain `"app"` and `"feature"` prompts locally with zero LLM tokens and offer a 1-click `Plan → Code → (UI Polish) → Audit & Verify` pipeline or normal 1-turn execution.
+  - Added `mobile-dev` specialist (`src/ui/specialists.mjs`) and upgraded `/ship` (`src/core/presets.mjs`) to run a token-lean `Pre-ship UI Polish → Deep Audit → Fix Blockers → Final Ship Check` loop.
+- **Worktree runtime bootstrap, zero-token Sync/Squash/Prune, PR Readiness Gate & Parallel E2E auto-ports** (`src/core/git-ops.mjs`, `src/core/parallel.mjs`, `src/core/preview.mjs`, `src/ui/studio.mjs`, `desktop/src/components.tsx`, `README.md`):
+  - Added `bootstrapWorktree()` to link `node_modules`, `.venv`, and `venv` (plus opt-in `.env`/`.env.local`) automatically into new `.tria/worktrees` and `/parallel` worktrees.
+  - Added `gitSyncMain()` (zero-token `git rebase main/master` with clean abort on conflict), `gitPruneWorktrees()` (safe merged-worktree & `tria/*`/`feat/*` branch cleanup), `gitPrReadiness()` (secret scan + >15-file large-PR warning), and `squash` merge support—wired into Desktop's `Git` tab and `studio.mjs`.
+  - Added `findFreePort()` and `port: "auto"` `PORT` injection to `startPreview()` (`src/core/preview.mjs`) for parallel local E2E previews without port collisions, and updated `README.md`.
+- **Desktop `Git` right-pane tab, PR creation, zero-token branch merge & worktree branching** (`src/core/git-ops.mjs`, `src/ui/studio.mjs`, `src/core/parallel.mjs`, `desktop/src/components.tsx`, `desktop/src/main.tsx`):
+  - Added `gitMergeBranch()` (zero-token native `git merge --no-ff` with clean `--abort` on conflict) and `gitCreatePr()` (confirmed `gh pr create` with optional push) plus `git.*` studio RPCs.
+  - Added a **`Git`** tab in Desktop's right-hand pane for local Git projects showing the branch/worktree tree, branch creation/switching, `.tria/worktrees` add/remove, secret-scanned Safe Commit, zero-token branch Merge, PR creation, and GitHub Actions CI/CD runs + `ci.yml` generation.
+  - Added optional `branchPrefix` and `merge()` helper to `runParallel()` (`src/core/parallel.mjs`) for named parallel worktree branches.
+- **Git workflow, worktree & CI/CD manager (`/git`)** (`src/core/git-ops.mjs`, `src/ui/git-menu.mjs`, `src/core/commands.mjs`, `src/ui/tria.jsx`):
+  - Added `/git` (plus `/git status`, `/git tree`, `/git ci`, `/git commit <msg>`) with branch switching/creation, `.tria/worktrees` management, secret-scanning pre-commit guard (`scanStagedSecrets`), GitHub Actions CI run status via `gh`, and stack-aware `.github/workflows/ci.yml` generation using `detectChecks()`.
+- **Full-codebase `ISSUES.md` deep audit & token-lean `Frontend Polish` preset** (`src/ui/specialists.mjs`, `desktop/src/WorkflowStudio.tsx`):
+  - Updated `/deep-audit` to perform a single-pass full-codebase scan and write every verified security, auth, UX, accessibility, performance, and bloat finding to `ISSUES.md` at the project root without touching application code.
+  - Added `/frontend-polish` specialist and a `Frontend Polish` workflow step preset in `WorkflowStudio.tsx` for token-lean UI bloat removal, typography/spacing refinement, and accessibility polish.
+- **Local browser E2E runner with video recording & `/deep-audit` specialist** (`src/core/preview.mjs`, `src/ui/specialists.mjs`):
+  - Added `runE2E()` to `src/core/preview.mjs` using `playwright-core` against `localhost` URLs with declarative UI actions (`click`, `fill`, `press`, `waitForSelector`, `waitForText`, `assertText`, `assertVisible`, `assertUrl`, `screenshot`), `pageerror`/`console`/`>=400` response capture, and `.webm` video recording.
+  - Added built-in `deep-audit` specialist template in `src/ui/specialists.mjs` for deep read-only security, auth, UX, accessibility, token optimization, and bloat audits.
+- **Complexity-based model/effort suggestions in `/parallel`** (`src/ui/parallel.mjs`):
+  - Added `estimateComplexity()` to classify parallel tasks as `Heavy` (`high`), `Normal` (`medium`), or `Light` (`low`) based on target path count and task scope, offering a 1-click suggested CLI/model/effort route or manual CLI/model/effort picker per task.
+- **Onboarding local-only sync, history key deletion & update sanitization** (`desktop/src/ComposerExtras.tsx`, `src/core/desktop-history.mjs`, `src/core/update.mjs`):
+  - Synced `privacy.localOnly` to the backend worker when completing Desktop onboarding (`Setup`) and blocked optional onboarding telemetry when `Researcher / Scientist` (`localOnly`) is selected.
+  - Deleted removed settings keys cleanly in `desktopHistory()` `save()` and sanitized `pkg.version` control characters in `updateInstall()`.
+- **Shared project-history lock across CLI & Desktop** (`src/core/desktop-history.mjs`):
+  - Changed `desktopHistory()`'s lock path from `stamp + "." + process.ppid + ".lock"` to `stamp + ".lock"` so concurrent CLI and Desktop sessions serialize writes to the same workspace state file.
+- **Provider env isolation, workflow prototype guard & parallel filter optimization** (`src/agents/profiles.mjs`, `src/core/flow-store.mjs`, `src/core/parallel.mjs`):
+  - Stripped `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `TOGETHER_API_KEY`, and `XAI_API_KEY` from CLI provider child environments in `envFor()`.
+  - Guarded `definitionStore.save()` with `Object.hasOwn()` lookups, rejected `Object.prototype` names in `parseWorkflowImport()`, and capped imported workflows at 20 steps.
+  - Hoisted `policy()` out of the per-file filter loop in `runParallel()`.
+- **Desktop instant-command upload guard & shared loopback helper** (`desktop/src/main.tsx`, `src/agents/api.mjs`):
+  - Guarded Desktop's instant slash-command `Enter` dispatch against active `loading` / `uploading` states.
+  - Deduplicated loopback IP/hostname validation in `src/agents/api.mjs` by reusing `isLoopbackHost()` from `src/agents/registry.mjs`.
+- **CLI hidden-menu guard, Codex plan-mode path guard & record cleanup** (`src/ui/tria.jsx`, `src/agents/codex-turn.mjs`, `src/core/record.mjs`):
+  - Prevented CLI `onSubmit` from matching hidden slash-command suggestions while `busy`, `dialog`, or `menu` is active.
+  - Added `hasBlockedPath()` enforcement to `codexReply()` in `plan` mode and removed the unused `failed` field from `record.mjs`.
+- **Desktop instant slash-commands, model discovery & prompt compaction fixes** (`desktop/src/main.tsx`, `src/agents/engines.mjs`, `src/core/prompts.mjs`, `src/ui/Dialog.jsx`):
+  - Aligned Desktop's `/` command menu `Enter` behavior with CLI so argument-free built-in commands execute immediately on `Enter` while skills and `argCommands` insert into the composer.
+  - Added optional `AbortSignal` propagation and a 5-minute model discovery cache to `models()` (`src/agents/engines.mjs`).
+  - Fixed `preserveDetails()` path punctuation matching and switched `promptFor()` `implementation` compaction to `handoff()` (`src/core/prompts.mjs`), plus added `Home`/`End` scrolling in CLI `Dialog.jsx`.
+- **CLI instant slash-commands & ignore/verify/auth UX fixes** (`src/core/commands.mjs`, `src/ui/tria.jsx`, `src/core/project.mjs`, `src/core/verify.mjs`, `desktop/src/ProviderAccounts.tsx`):
+  - Executed argument-free built-in CLI slash commands (e.g., `/clear`, `/agent`, `/models`, `/effort`, `/workflow`, `/usage`, `/help`) immediately on `Enter` in the slash-command menu while still inserting skills, custom workflows, specialists, and argument commands (`argCommands`) into the input.
+  - Fixed `policy().blocked()` in `src/core/project.mjs` to match directory rules ending in `/` even when called without a trailing slash.
+  - Added Windows `taskkill /T /F` process-tree cleanup in `runCheck()` (`src/core/verify.mjs`).
+  - Preserved `ApiConnection` form inputs on validation errors, added `type="button"` / `type="submit"`, and added unmount guards in `ProviderAccounts.tsx`.
+- **Preview, restore-point, endpoint & settings accessibility fixes** (`src/core/preview.mjs`, `src/core/changes.mjs`, `src/core/diagnostics.mjs`, `src/agents/registry.mjs`, `desktop/src/DesktopSettings.tsx`):
+  - Fixed `startPreview()` ANSI stripping so trailing URL digits/characters aren't truncated, prevented duplicate promise resolution, and added `taskkill /T /F` process-tree cleanup on Windows.
+  - Saved `/restore` snapshots and `task` labels in `beginChanges(..., { cooperative: true })` and replaced `sessionFiles()` `sort()` with a single-pass `reduce()`.
+  - Added a 10s timeout fallback to `probeEndpoint()` and unified loopback IPv4/IPv6 detection via `isLoopbackHost()` in `registry.mjs`.
+  - Added `type="button"`, `aria-pressed`, and `aria-label` to Desktop Settings notification and local-only toggle buttons.
+- **CLI prompt, restore, permissions & keychain fixes** (`src/ui/Prompt.jsx`, `src/core/restore.mjs`, `src/agents/permissions.mjs`, `src/core/keychain.mjs`):
+  - Fixed `Prompt.jsx` external `""` reset bug (`startsWith("")`) and preserved newlines in short multi-line pastes.
+  - Shared `resolveSafeTarget()` across `diffRestoreFile()` and `applyRestoreFile()` (including `lstatSync` broken-symlink checks) and capped `saveRestorePoint()` file hashing at 2 MiB.
+  - Added rollback on `revoke("always")` save failure and JSON-encoded `files:` keys in `permissions.mjs`; aligned `keychain.mjs` secret validation with `/^[!-~]{1,4096}$/` and stripped only trailing newlines on read-back.
+- **Media privacy, keyboard accessibility & API size-cap fixes** (`src/agents/api.mjs`, `src/core/handoff.mjs`, `src/ui/links.mjs`, `desktop/src/Message.tsx`, `desktop/src/components.tsx`, `desktop/src/main.tsx`):
+  - Propagated `localOnly` to `apiTurn()`'s tool-retry call, unified `configureApi()` loopback detection with `isLoopbackIp()`, raised `postChat()`'s cap for image/video generation responses (24 MiB media / 8 MiB chat), and stripped base64 media payloads in `handoff.mjs` `concise()`.
+  - Blocked automatic loading of remote `https://` images/videos in Desktop `Message.tsx` when `localOnly` is enabled, wrapped clickable inline chat images in accessible `<button>` elements, trimmed `data:video/` blobs in `trimLogImages()`, deduplicated `openMedia` tabs by URL, skipped redundant `file.preview` RPCs for inline media tabs, and normalized missing-image fallbacks in CLI `linkMarkdown()`.
+- **Image & video generation + inline chat & right-pane previews** (`src/agents/api.mjs`, `src/ui/studio.mjs`, `src/ui/links.mjs`, `desktop/src/Message.tsx`, `desktop/src/components.tsx`, `desktop/src/main.tsx`, `desktop/src-tauri/tauri.conf.json`):
+  - Added `extractMediaResponse()` and `/images/generations` & `/videos/generations` endpoint support in `api.mjs` for multimodal chat models and dedicated image/video generation endpoints.
+  - Updated CLI `linkMarkdown()` (`src/ui/links.mjs`) to render Markdown images/videos as clickable workspace/web OSC 8 links and compact `[Image: ...]` / `[Video: ...]` labels for `data:` payloads.
+  - Extended `file.preview` (`src/ui/studio.mjs`), Desktop CSP (`tauri.conf.json`), `Message.tsx`, and `Changes` (`components.tsx`) so inline chat images/videos render cleanly and clicking any chat image, video, or workspace media file opens it in a tab in the right-hand pane.
+- **Security, auth, accessibility & token-accounting fixes** (`src/agents/api.mjs`, `src/agents/auth-state.mjs`, `src/agents/acp.mjs`, `src/core/handoff.mjs`, `src/core/usage.mjs`, `desktop/src/components.tsx`, `desktop/src/main.tsx`, `desktop/src/SettingsPanels.tsx`):
+  - Enforced `localOnly` inside `postChat()` with loopback IP/DNS lookup validation so remote hosts or `/etc/hosts` overrides cannot slip past `apiTurn()`.
+  - Probed native Gemini CLI login with `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `GOOGLE_GENAI_USE_VERTEXAI` stripped (matching Claude) and added a 5-minute TTL to `authState()` `helpCache`.
+  - Defaulted Desktop HTML/SVG file previews to `sandbox=""` (scripts disabled) with an explicit per-file `Run scripts` toggle.
+  - Added `Escape` closing, `aria-labelledby`, and close-button autofocus to Desktop modals, keyboard + pointer resizing on the `Changes` separator, `role="presentation"` + arrow-key navigation on `Changes` tabs, `type="button"` / `aria-label` on icon/OpenRouter buttons, and unmount guards in `AccountLimits`.
+  - Fixed `concise()` repeat-count rounding and added 2-line error context in `handoff.mjs`, removed dead `promptSavings()` work in `checkBudget()` with `v.total` fallback in `spent()`, and allowed final ACP `tool_call_update` detail updates.
+  - Reset `openFiles`, `rightTab`, and `browserTarget` on project/chat switches (`activate()`), restored `allow-same-origin` for non-self `localhost` previews in `Browser`, passed `busy` to live `Activity`, resolved real Gemini ACP model IDs instead of `"auto"`, routed CLI `Ctrl+A`/dragged images through `stageAttachment()` with a 250 KB `sips` skip fast-path, and parallelized Tauri `stop(engine)` worker shutdown.
+- **Shared ACP runner & audit fixes** (`src/agents/acp.mjs`, `src/agents/agy-turn.mjs`, `src/agents/gemini-turn.mjs`, `src/agents/api.mjs`, `src/core/workflow.mjs`, `desktop/src/components.tsx`, `desktop/src/main.tsx`, `desktop/src/SettingsStudio.tsx`, `src/ui/Prompt.jsx`, `tests/unit-updates.test.mjs`):
+  - Deduplicated Antigravity & Gemini ACP runners into `src/agents/acp.mjs` (`runAcpTurn`) with automatic missing-session recovery for both providers.
+  - Enforced `localOnly` inside `apiTurn()` before sending remote API requests.
+  - Hardened Desktop `Browser` iframe sandbox (`allow-scripts allow-forms`, blocking self-origin dev port) and added per-tab `fileViews`, automatic open-tab refresh on edits, `CodeView` chunking above 32 KB, stable `Activity` expansion keys, `aria-label` / `:focus-visible` polish, and updated `SettingsStudio` search keywords.
+  - Guarded multi-line `Prompt.jsx` drag-select and added `tests/unit-updates.test.mjs`.
+- **Clickable web & localhost links across Desktop and CLI** (`desktop/src/Message.tsx`, `desktop/src/components.tsx`, `desktop/src/main.tsx`, `src/ui/links.mjs`):
+  - `http://localhost:PORT` / `127.0.0.1:PORT` links in Desktop replies open directly in the side `Browser` tab.
+  - Safe `https://` / `http://` links open externally in Desktop (`rel="noopener noreferrer"`) and render as clickable OSC 8 terminal links in CLI (`linkMarkdown`).
+- **Desktop multi-tab right pane (`Changes` + File Opener + `Browser`)** (`desktop/src/components.tsx`, `desktop/src/main.tsx`, `desktop/src/style.css`):
+  - Clicking any file name in chat messages or expanded activity rows opens it as a closeable tab beside `Changes` (up to 8 open tabs).
+  - Line-numbered code viewer (`CodeView`), Markdown `Preview` / `Source` toggle, and sandboxed `.html`/`.htm`/`.svg` `Preview` / `Source` toggle.
+  - Built-in **Browser** tab (and header button) to preview and reload local dev servers (`http://localhost:PORT` / `http://127.0.0.1:PORT`) directly inside the side pane.
+- **Grouped activity feed across Desktop and CLI** (`src/core/activity-group.mjs`, `desktop/src/components.tsx`, `src/ui/transcript.mjs`):
+  - Collapses consecutive read/search/list steps into `Read N files`, collapses `Thinking` updates, extracts `+added / −removed` edit counts, and keeps `Running <command>` rows distinct.
+  - Click any row in Desktop or press `Ctrl+T` in CLI to expand underlying file paths, full commands, thoughts, or inline diffs.
+- **Interactive multi-choice / multi-select / custom-answer questions across all providers**:
+  - `src/agents/api.mjs`: added `ask_user` function tool loop (max 6 questions, 12 options each, auto-fallback without `tools` if a local server rejects `tools` with HTTP 400).
+  - `src/agents/agy-turn.mjs`: added ACP `session/request_user_input`, `item/tool/requestUserInput`, and `elicitation/create` handlers.
+  - `src/agents/gemini-turn.mjs` & `src/agents/engines.mjs`: added dedicated `gemini --experimental-acp` adapter supporting interactive `questions()`, `mcpForm()`, and `permissionReply()` in both CLI and Desktop.
+- **10-attachment cap & token-saving image downscaling** (`src/core/media.mjs`, `src/ui/tria.jsx`, `desktop/src/main.tsx`):
+  - Raised per-turn attachment cap from `4` to `10` across CLI, worker, and Desktop.
+  - Automatically downscales raster images exceeding `1568px` on the long edge (`<canvas>` WebP at `0.9` in Desktop; macOS `/usr/bin/sips -Z 1568` on temp-spooled copies in CLI/worker without mutating original files).
+- **Network resilience & compact limit handoff** (`src/core/workflow.mjs`, `src/ui/tria.jsx`):
+  - Automatic transient network retry (`2s → 5s → 10s` backoff), captive-portal HTML check, 90s idle stream watchdog, `Already modified:` progress hints, and `NETWORK_EXHAUSTED` prompt restoration.
+  - One-shot `continuePacket` (~1,600 B) for mid-task provider switching on rate limits without rescanning the repo.
+- **Multi-hour run guards & researcher/safety tooling** (`src/core/run-guard.mjs`, `src/core/safety.mjs`, `src/core/verify.mjs`, `src/core/restore.mjs`):
+  - `/verify`, `/restore`, `/preview`, `/export evidence`, `/api list|add|test|remove`, `/build`, `/fix`, `/ship`.
+  - `.ipynb` cell-only diffing, `.png`/`.svg` plot previews, zero-token secret leak detection, blast-radius warnings, OS sleep prevention, stage checkpoints, and 2× fail-fast retry breaker.
+- **Desktop onboarding, theming & ergonomics** (`desktop/src/ComposerExtras.tsx`, `desktop/src/SettingsStudio.tsx`, `desktop/src/SidebarSections.tsx`):
+  - 4-step first-run wizard, dynamic SVG `<Logo />` themed with `--accent`, project archiving, per-message `Copy` / `Undo` / `Dislike`, drag-resizable `Changes` sidebar, and bounded Desktop memory (`MAX_WORKERS = 5`, `LOG_WINDOW = 50`, `MAX_LOG_IMAGES = 3`).
+  - Optional Cloudflare Worker + D1 onboarding poll service (`services/tria-onboarding/`).
+
+### Changed
+- **Cross-platform CLI file opener** (`src/ui/links.mjs`): extended `openEditor()` `auto` fallback to check installed VS Code (`editorTarget("code")`) on Windows and Linux as well as macOS, falling back to OS default openers (`open`, `xdg-open`, `notepad.exe`).
+- **Desktop `Changes` file list** (`desktop/src/components.tsx`, `desktop/src/style.css`): compact vertical scrollable list (`max-height: 145px`) with full-height diff viewer underneath.
+- **CLI `FilesPane`** (`src/ui/Chat.jsx`, `src/ui/tria.jsx`): compact sliding-window vertical file list (`Changes (N)`, 2–6 visible rows synced with `Ctrl+↑↓` and mouse click) above the inline diff.
+- **CLI `Prompt` input** (`src/ui/Prompt.jsx`, `src/ui/tria.jsx`):
+  - Single-clicking inside the prompt no longer moves the typing cursor, while click-and-drag still selects and copies text.
+  - Improved `Shift+Enter` newline handling (including Kitty `13;2:...u` sequences), visible cursor block before `\n`, and multi-line `draftRows` height calculation.
+- **Desktop bundle optimization**: converted `mountain.png` to `mountain.webp` (90.88 KB), removed unused `assets/tria.png`, and kept Desktop frontend bundle at ~559 KB.
+
+### Security
+- **Keychain & profile hardening** (`src/core/keychain.mjs`, `src/agents/registry.mjs`, `src/core/diagnostics.mjs`):
+  - Rejects symlinks and re-validates `baseUrl` when reading `api-profiles.json`; validates profile names and rejects control characters.
+  - Uses macOS `/usr/bin/security -i` stdin piping so API keys never appear in process `argv`; fails loudly on Windows when reading back secrets without `keyEnv`.
+  - Rejects credentials, query strings, and hash fragments in `validateBaseUrl()`; enforces `redirect: "error"` and HTTP timeouts (`10s`/`30s`/`120s`).
+- **Workspace & snapshot safety** (`src/core/restore.mjs`, `src/core/store.mjs`, `src/core/desktop-history.mjs`, `src/core/preview.mjs`, `src/core/verify.mjs`):
+  - Ancestor `realpathSync` containment checks and symlink rejection on restore targets, project state, and history stamps.
+  - Detached POSIX process-group cleanup (`process.kill(-pid)`) on `/preview` and `/verify` timeouts/stops.
+- **Onboarding Worker protection** (`services/tria-onboarding/src/index.js`): stream-bounded 1 KB body read and 5 req/min/IP rate limiting.

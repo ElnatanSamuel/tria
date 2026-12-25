@@ -2386,7 +2386,9 @@ test("audit fixes: readCommand --flag=path, hasBlockedPath symlink/~/ and .tria-
   const { readCommand, hasBlockedPath } = await import(
     "../src/agents/interaction.mjs"
   );
-  const { claudeRoute } = await import("../src/agents/profiles.mjs");
+  const { claudeRoute, gatewayConfigured } = await import(
+    "../src/agents/profiles.mjs"
+  );
   const { policy } = await import("../src/core/project.mjs");
 
   const origCwd = process.cwd();
@@ -2404,6 +2406,7 @@ test("audit fixes: readCommand --flag=path, hasBlockedPath symlink/~/ and .tria-
     const link = path.join(dir, "innocent.txt");
     fs.symlinkSync(path.join(dir, ".env"), link);
     assert.equal(hasBlockedPath({ file_path: link }), true);
+    assert.equal(readCommand("cat innocent.txt"), false);
 
     fs.mkdirSync(".claude", { recursive: true });
     fs.writeFileSync(
@@ -2414,6 +2417,7 @@ test("audit fixes: readCommand --flag=path, hasBlockedPath symlink/~/ and .tria-
       claudeRoute(),
       "project apiKeyHelper (executes local command)",
     );
+    assert.equal(gatewayConfigured(), false);
   } finally {
     process.chdir(origCwd);
     fs.rmSync(dir, { recursive: true, force: true });

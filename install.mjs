@@ -54,6 +54,14 @@ if (process.platform !== "win32") {
     );
     fs.renameSync(temp, launcher);
     switched = true;
+    const current = path.basename(stage);
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name.startsWith("release-") && entry.name !== current) {
+        try {
+          fs.rmSync(path.join(root, entry.name), { recursive: true, force: true });
+        } catch {}
+      }
+    }
     if (!process.argv.includes("--no-path")) {
       run(
         path.join(

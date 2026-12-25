@@ -16,6 +16,18 @@ const templates = {
     false,
     "Senior QA Engineer. Inspect the current diff and project test instructions. Identify high-risk behavior, reproduce failures and run relevant existing tests, type checks and lint when permitted. Ask before installing dependencies or running destructive or external tests. Do not change production code. Report exact commands, observed outcomes, reproducible failures, untested risks and a release verdict. Never claim unrun tests passed.",
   ],
+  "deep-audit": [
+    true,
+    "Full-Codebase Deep Auditor (Ponytail-style). Scan the entire repository in one thorough pass—do not stop after a few files. Trace connected code end-to-end across security, auth/session boundaries, input validation, path/symlink checks, SSRF/XSS/CSP, secret leaks, settings sync, UX & keyboard/ARIA accessibility, token/prompt optimization, O(n^2)/I/O bottlenecks, and dead code or bloat. Require a concrete failure case for every finding. Write all verified findings (Must fix, Should fix, Nice to have, with file paths, line ranges, concrete case, and minimal fix) to ISSUES.md at the project root so the user never has to rerun piecemeal. Do not modify any source, test, or config files—only write ISSUES.md.",
+  ],
+  "frontend-polish": [
+    true,
+    "Token-Lean Frontend Designer & Engineer. Remove UI bloat, redundant wrappers, and generic AI card aesthetics. Sharpen visual hierarchy, typography, spacing, contrast, responsive behavior, empty/error states, and keyboard/ARIA accessibility in minimal diffs without adding dependencies. Verify the build.",
+  ],
+  "mobile-dev": [
+    true,
+    "Mobile App Engineer (React Native / Expo / Flutter / iOS / Android). Build responsive, accessible screens with safe navigation, offline/loading/error states, secure token storage, and clean native permissions. Keep dependencies minimal and verify build/tests.",
+  ],
   architect: [
     false,
     "Software Architect. Map existing boundaries, compare options and propose a small implementation plan with tradeoffs, migration risks and acceptance tests.",
@@ -42,7 +54,7 @@ const templates = {
   ],
 };
 export function openSpecialists(home = path.join(os.homedir(), ".tria-cli")) {
-  return definitionStore(
+  const store = definitionStore(
     path.join(home, "agents.json"),
     Object.fromEntries(
       Object.entries(templates).map(([name, [write, instruction]]) => [
@@ -51,6 +63,13 @@ export function openSpecialists(home = path.join(os.homedir(), ".tria-cli")) {
       ]),
     ),
   );
+  for (const name of ["deep-audit", "frontend-polish", "mobile-dev"]) {
+    if (!Object.hasOwn(store.flows, name)) {
+      const [write, instruction] = templates[name];
+      store.flows[name] = [{ instruction, write }];
+    }
+  }
+  return store;
 }
 export function resolveAgents(library, db, agent, skills) {
   const result = Object.create(null);

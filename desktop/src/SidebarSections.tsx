@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
+  ChevronRight,
+  Clock3,
+  ArrowDownAZ,
+  MessagesSquare,
+  Cpu,
+  Boxes,
+  X,
   Check,
   ChevronDown,
   Folder,
@@ -14,6 +22,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { State } from "./state";
+import { readJson, writeJson } from "./storage";
 
 export type SavedProject = { name: string; path: string };
 type MetaMap = Record<string, { a: string; model: string }[]>;
@@ -21,21 +30,14 @@ type PinMap = Record<string, boolean>;
 
 const PIN_PROJ_KEY = "tria.pinnedProjects";
 const PIN_CHAT_KEY = "tria.pinnedChats";
+const ARCHIVE_PROJ_KEY = "tria.archivedProjects";
 
 function readMap<T>(key: string): T {
-  try {
-    const raw = JSON.parse(localStorage.getItem(key) || "{}");
-    return (raw && typeof raw === "object" ? raw : {}) as T;
-  } catch {
-    return {} as T;
-  }
+  const raw = readJson<unknown>(key, {});
+  return (raw && typeof raw === "object" ? raw : {}) as T;
 }
 
-function saveMap(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {}
-}
+const saveMap = writeJson;
 
 export function SidebarSections({
   s,
@@ -49,9 +51,12 @@ export function SidebarSections({
   onDeleteSession,
   onRemoveProject,
   onReveal,
-  onShowTasks,
+  protectedTask,
+  tasks,
 }: {
   s: State;
+  protectedTask: boolean;
+  tasks: { id: number; selected: boolean; scope: string; key?: string; name: string; status: string; unviewed?: boolean; dismiss?: () => void; show: () => void }[];
   loading: boolean;
   projects: SavedProject[];
   sessionCache: Record<string, string[]>;
@@ -62,9 +67,9 @@ export function SidebarSections({
   onDeleteSession: (index: number) => void;
   onRemoveProject: (path: string, active: boolean) => void;
   onReveal: (path: string) => void;
-  onShowTasks: () => void;
 }) {
   const [runningOpen, setRunningOpen] = useState(true);
+  const [finishedOpen, setFinishedOpen] = useState(true);
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [recentsOpen, setRecentsOpen] = useState(true);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -74,6 +79,20 @@ export function SidebarSections({
   const [pinnedChats, setPinnedChats] = useState<PinMap>(() =>
     readMap(PIN_CHAT_KEY),
   );
+  const [archivedProjects, setArchivedProjects] = useState<PinMap>(() =>
+    readMap(ARCHIVE_PROJ_KEY),
+  );
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const toggleArchiveProject = (path: string) => {
+    setArchivedProjects((prev) => {
+      const next = { ...prev };
+      if (next[path]) delete next[path];
+      else next[path] = true;
+      saveMap(ARCHIVE_PROJ_KEY, next);
+      return next;
+    });
+    setMenu(null);
+  };
   const [menu, setMenu] = useState<{
     key: string;
     top: number;
@@ -84,6 +103,7 @@ export function SidebarSections({
     top: number;
     left: number;
   } | null>(null);
+  const [detail, setDetail] = useState<"Provider" | "Model" | null>(null);
   const [sortBy, setSortBy] = useState<"recent" | "name" | "chats">("recent");
   const [pinnedFirst, setPinnedFirst] = useState(true);
   const [pinnedOnly, setPinnedOnly] = useState(false);
@@ -91,7 +111,6 @@ export function SidebarSections({
   const [filterModel, setFilterModel] = useState("");
   const [scrolling, setScrolling] = useState(false);
   const scrollTimer = useRef<number | undefined>(undefined);
-  const rootRef = useRef<HTMLDivElement>(null);
 
   const onListScroll = () => {
     setScrolling(true);
@@ -107,8 +126,8 @@ export function SidebarSections({
       return;
     }
     const up = y + estH > window.innerHeight - 16;
-    const left = Math.min(Math.max(8, x - 160), window.innerWidth - 180);
-    setMenu({ key, top: up ? y : y, left, up });
+    const left = Math.min(Math.max(8, x - 194), window.innerWidth - 210);
+    setMenu({ key, top: up ? y : y + 4, left, up });
   };
   const openMenuFromBtn = (key: string, el: HTMLElement, estH = 120) => {
     const r = el.getBoundingClientRect();
@@ -121,14 +140,25 @@ export function SidebarSections({
       return;
     }
     const r = el.getBoundingClientRect();
+    setDetail(null);
     setFilterOpen({
-      top: r.bottom + 4,
+      top: Math.max(8, Math.min(r.bottom + 4, window.innerHeight - 326)),
       left: Math.min(Math.max(8, r.right - 206), window.innerWidth - 216),
     });
   };
-  const menuStyle = (m: { top: number; left: number; up?: boolean }): React.CSSProperties =>
+  const menuStyle = (m: {
+    top: number;
+    left: number;
+    up?: boolean;
+  }): React.CSSProperties =>
     m.up
-      ? { position: "fixed", left: m.left, bottom: window.innerHeight - m.top + 8, top: "auto", right: "auto" }
+      ? {
+          position: "fixed",
+          left: m.left,
+          bottom: window.innerHeight - m.top + 8,
+          top: "auto",
+          right: "auto",
+        }
       : { position: "fixed", left: m.left, top: m.top, right: "auto" };
 
   const PROVIDER_NAMES: Record<string, string> = {
@@ -139,7 +169,11 @@ export function SidebarSections({
     free: "Custom Gateway",
   };
   const hasFilters =
-    sortBy !== "recent" || !pinnedFirst || pinnedOnly || !!filterProvider || !!filterModel;
+    sortBy !== "recent" ||
+    !pinnedFirst ||
+    pinnedOnly ||
+    !!filterProvider ||
+    !!filterModel;
 
   useEffect(() => {
     if (!menu && !filterOpen) return;
@@ -148,15 +182,49 @@ export function SidebarSections({
       setFilterOpen(null);
     };
     const onDown = (e: MouseEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) close();
+      if (
+        !(e.target instanceof Element) ||
+        !e.target.closest(".sb-menu, .sb-more, .sb-head-actions")
+      )
+        close();
     };
+    const popup = document.querySelector<HTMLElement>(".sb-menu");
+    const trigger = document.activeElement;
+    popup?.focus({ preventScroll: true });
+    const onScroll = (e: Event) => {
+      if (
+        e.target instanceof Element &&
+        e.target.closest(".sb-sections") &&
+        !popup?.contains(e.target)
+      )
+        close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        close();
+        if (trigger instanceof HTMLElement)
+          trigger.focus({ preventScroll: true });
+      }
+      if (e.key === "Tab") close();
+      if (!popup || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+      e.preventDefault();
+      const items = Array.from(
+        popup.querySelectorAll("button:enabled"),
+      ) as HTMLButtonElement[];
+      const i = items.indexOf(document.activeElement as HTMLButtonElement);
+      const next =
+        e.key === "ArrowDown" ? i + 1 : i <= 0 ? items.length - 1 : i - 1;
+      items[next % items.length]?.focus();
+    };
+    window.addEventListener("keydown", onKey);
     window.addEventListener("mousedown", onDown);
     window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
+      window.removeEventListener("keydown", onKey);
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("resize", close);
-      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [menu, filterOpen]);
 
@@ -227,15 +295,25 @@ export function SidebarSections({
         return a.i - b.i;
       });
 
-  const projectList = (
-    projects.length
-      ? projects
-      : !s.local && !s.demo && s.name
-        ? [{ name: s.name, path: s.path || s.name }]
-        : []
-  )
+  const projectList = projects
     .slice()
-    .filter((p) => !pinnedOnly || !!pinnedProjects[p.path])
+    .filter((p) => {
+      if (archivedProjects[p.path]) return false;
+      if (!pinnedOnly && !filterProvider && !filterModel) return true;
+      if (
+        pinnedOnly &&
+        pinnedProjects[p.path] &&
+        !filterProvider &&
+        !filterModel
+      )
+        return true;
+      const active = !s.local && s.path === p.path;
+      const names = active ? s.sessions : sessionCache[p.path] || [];
+      const meta = active ? s.sessionMeta : sessionMetaCache[p.path];
+      return names.some((name, i) =>
+        matchesFilter(meta?.[i], isChatPinned(p.path, name)),
+      );
+    })
     .sort((a, b) => {
       if (pinnedFirst) {
         const ap = !!pinnedProjects[a.path];
@@ -244,8 +322,16 @@ export function SidebarSections({
       }
       if (sortBy === "name") return a.name.localeCompare(b.name);
       if (sortBy === "chats") {
-        const ac = (!s.local && s.path === a.path ? s.sessions : sessionCache[a.path] || []).length;
-        const bc = (!s.local && s.path === b.path ? s.sessions : sessionCache[b.path] || []).length;
+        const ac = (
+          !s.local && s.path === a.path
+            ? s.sessions
+            : sessionCache[a.path] || []
+        ).length;
+        const bc = (
+          !s.local && s.path === b.path
+            ? s.sessions
+            : sessionCache[b.path] || []
+        ).length;
         return bc - ac;
       }
       return 0;
@@ -258,15 +344,29 @@ export function SidebarSections({
     recentsActive ? s.sessionMeta || [] : sessionMetaCache.chat || [],
   );
 
-  const runningCount = (s.busy ? 1 : 0) + (s.jobs || 0);
-  const runningTitle = s.local
-    ? s.sessions[s.current] || "Active chat"
-    : s.name || "Active project";
+  const clearFilters = () => {
+    setPinnedOnly(false);
+    setFilterProvider("");
+    setFilterModel("");
+    setFilterOpen(null);
+  };
+  const summary = [
+    pinnedOnly && "Pinned",
+    PROVIDER_NAMES[filterProvider] || filterProvider,
+    filterModel,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const providerView = detail === "Provider";
+  const activeTasks = tasks.filter((task) => !(task.unviewed && task.status === "Finished"));
+  const finishedTasks = tasks.filter((task) => task.unviewed && task.status === "Finished");
+  const runningCount = activeTasks.length;
+  const finishedCount = finishedTasks.length;
+  const hasTaskSections = runningCount > 0 || finishedCount > 0;
 
   return (
     <div
       className={`sb-sections ${scrolling ? "scrolling" : ""}`}
-      ref={rootRef}
       onScroll={onListScroll}
     >
       {runningCount > 0 && (
@@ -277,7 +377,7 @@ export function SidebarSections({
               aria-expanded={runningOpen}
               onClick={() => setRunningOpen(!runningOpen)}
             >
-              <span>Running</span>
+              <span>Tasks</span>
               <span className="sb-count">{runningCount}</span>
               <ChevronDown
                 style={{ transform: runningOpen ? "" : "rotate(-90deg)" }}
@@ -286,35 +386,75 @@ export function SidebarSections({
           </div>
           {runningOpen && (
             <div className="sb-group sb-running">
-              {s.busy && (
-                <div className="sb-row">
+              {activeTasks.map(task => (
+                <div className="sb-row" key={task.id}>
                   <button
-                    className="sb-proj-row active"
-                    onClick={() => onResume(s.current)}
+                    className="sb-proj-row"
+                    aria-current={task.selected ? "true" : undefined}
+                    disabled={loading}
+                    onClick={task.show}
                   >
-                    <LoaderCircle className="spin sb-run-icon" />
-                    <span title={`${runningTitle} · ${s.busy}`}>
-                      {runningTitle}
-                    </span>
-                    <small className="sb-run-status">{s.busy}</small>
+                    {task.status === "Running" ? <LoaderCircle className="spin sb-run-icon" /> :
+                      task.status === "Finished" ? <Check className="sb-run-icon" /> :
+                      <MessagesSquare className="sb-run-icon" />}
+                    <span title={task.name}>{task.name}</span>
+                    <small className="sb-run-status">{task.status}</small>
                   </button>
                 </div>
-              )}
-              {(s.jobs || 0) > 0 && (
-                <div className="sb-row">
-                  <button className="sb-proj-row" onClick={onShowTasks}>
-                    <LoaderCircle className="spin sb-run-icon" />
-                    <span>
-                      {s.jobs} background {s.jobs === 1 ? "task" : "tasks"}
-                    </span>
-                  </button>
-                </div>
-              )}
+              ))}
             </div>
           )}
         </>
       )}
-      <div className={`sb-head ${runningCount > 0 ? "sb-head-recents" : ""}`}>
+      {finishedCount > 0 && (
+        <>
+          <div className={`sb-head ${runningCount > 0 ? "sb-head-recents" : ""}`}>
+            <button
+              className="sb-head-toggle"
+              aria-expanded={finishedOpen}
+              onClick={() => setFinishedOpen(!finishedOpen)}
+            >
+              <span>Finished</span>
+              <span className="sb-count">{finishedCount}</span>
+              <ChevronDown
+                style={{ transform: finishedOpen ? "" : "rotate(-90deg)" }}
+              />
+            </button>
+          </div>
+          {finishedOpen && (
+            <div className="sb-group sb-running">
+              {finishedTasks.map(task => (
+                <div className="sb-row" key={task.id}>
+                  <button
+                    className="sb-proj-row"
+                    disabled={loading}
+                    onClick={task.show}
+                  >
+                    <Check className="sb-run-icon" style={{ color: "#4ac93b" }} />
+                    <span title={task.name}>{task.name}</span>
+                    <small className="sb-run-status">Unread</small>
+                  </button>
+                  {task.dismiss && (
+                    <button
+                      type="button"
+                      className="sb-icon-btn"
+                      title="Mark as viewed"
+                      aria-label={`Dismiss ${task.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        task.dismiss?.();
+                      }}
+                    >
+                      <X />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+      <div className={`sb-head ${hasTaskSections ? "sb-head-recents" : ""}`}>
         <button
           className="sb-head-toggle"
           aria-expanded={projectsOpen}
@@ -330,6 +470,7 @@ export function SidebarSections({
             className={`sb-icon-btn ${hasFilters ? "active" : ""}`}
             title="Sort and filter"
             aria-label="Sort and filter"
+            aria-expanded={!!filterOpen}
             onClick={(e) => toggleFilterMenu(e.currentTarget)}
           >
             <SlidersHorizontal />
@@ -346,113 +487,153 @@ export function SidebarSections({
           </button>
         </div>
         {filterOpen && (
-          <div className="sb-menu sb-filter-menu" style={menuStyle(filterOpen)}>
-            <div className="sb-menu-label">Sort by</div>
-            {(
-              [
-                ["recent", "Last updated"],
-                ["name", "Name (A–Z)"],
-                ["chats", "Most chats"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                className={sortBy === id ? "active" : ""}
-                onClick={() => setSortBy(id)}
-              >
-                <span>{label}</span>
-                {sortBy === id && <Check className="sb-check" />}
-              </button>
-            ))}
-            <div className="sb-menu-sep" />
-            <div className="sb-menu-label">Show</div>
-            <button
-              className={pinnedFirst ? "active" : ""}
-              onClick={() => setPinnedFirst((v) => !v)}
-            >
-              <span>Pinned first</span>
-              {pinnedFirst && <Check className="sb-check" />}
-            </button>
-            <button
-              className={pinnedOnly ? "active" : ""}
-              onClick={() => setPinnedOnly((v) => !v)}
-            >
-              <span>Pinned only</span>
-              {pinnedOnly && <Check className="sb-check" />}
-            </button>
-            {allProviders.length > 0 && (
+          <div
+            tabIndex={-1}
+            className="sb-menu sb-filter-menu"
+            style={{
+              ...menuStyle(filterOpen),
+              maxHeight: Math.min(346, window.innerHeight - filterOpen.top - 8),
+            }}
+          >
+            {detail ? (
               <>
-                <div className="sb-menu-sep" />
-                <div className="sb-menu-label">Provider</div>
-                <button
-                  className={!filterProvider ? "active" : ""}
-                  onClick={() => {
-                    setFilterProvider("");
-                    setFilterModel("");
-                  }}
-                >
-                  <span>All providers</span>
-                  {!filterProvider && <Check className="sb-check" />}
+                <button onClick={() => setDetail(null)}>
+                  <ArrowLeft />
+                  {detail}
                 </button>
-                {allProviders.map((id) => (
+                <div className="sb-menu-sep" />
+                {["", ...(providerView ? allProviders : allModels)].map(
+                  (value) => {
+                    const label = !value
+                      ? "All " + detail.toLowerCase() + "s"
+                      : providerView
+                        ? PROVIDER_NAMES[value] || value
+                        : value;
+                    return (
+                      <button
+                        key={value}
+                        title={label}
+                        aria-pressed={
+                          (providerView ? filterProvider : filterModel) ===
+                          value
+                        }
+                        onClick={() => {
+                          if (providerView) {
+                            if (value !== filterProvider) setFilterModel("");
+                            setFilterProvider(value);
+                          } else setFilterModel(value);
+                          setFilterOpen(null);
+                        }}
+                      >
+                        <span>{label}</span>
+                        <Check className="sb-check" />
+                      </button>
+                    );
+                  },
+                )}
+              </>
+            ) : (
+              <>
+                <div className="sb-menu-label">Sort by</div>
+                {(
+                  [
+                    ["recent", "Last updated", Clock3],
+                    ["name", "Name", ArrowDownAZ],
+                    ["chats", "Most chats", MessagesSquare],
+                  ] as const
+                ).map(([id, label, Icon]) => (
                   <button
                     key={id}
-                    className={filterProvider === id ? "active" : ""}
+                    aria-pressed={sortBy === id}
                     onClick={() => {
-                      setFilterProvider(id);
-                      setFilterModel("");
+                      setSortBy(id);
+                      setFilterOpen(null);
                     }}
                   >
-                    <span>{PROVIDER_NAMES[id] || id}</span>
-                    {filterProvider === id && <Check className="sb-check" />}
+                    <Icon />
+                    {label}
+                    <Check className="sb-check" />
                   </button>
                 ))}
-              </>
-            )}
-            {allModels.length > 0 && (
-              <>
                 <div className="sb-menu-sep" />
-                <div className="sb-menu-label">Model</div>
                 <button
-                  className={!filterModel ? "active" : ""}
-                  onClick={() => setFilterModel("")}
+                  aria-pressed={pinnedFirst}
+                  onClick={() => setPinnedFirst((v) => !v)}
                 >
-                  <span>All models</span>
-                  {!filterModel && <Check className="sb-check" />}
+                  <Pin />
+                  Pinned first
+                  <Check className="sb-check" />
                 </button>
-                {allModels.map((m) => (
-                  <button
-                    key={m}
-                    className={filterModel === m ? "active" : ""}
-                    onClick={() => setFilterModel(m)}
-                  >
-                    <span title={m}>{m}</span>
-                    {filterModel === m && <Check className="sb-check" />}
-                  </button>
-                ))}
-              </>
-            )}
-            {hasFilters && (
-              <>
-                <div className="sb-menu-sep" />
                 <button
+                  aria-pressed={pinnedOnly}
                   onClick={() => {
-                    setSortBy("recent");
-                    setPinnedFirst(true);
-                    setPinnedOnly(false);
-                    setFilterProvider("");
-                    setFilterModel("");
+                    setPinnedOnly((v) => !v);
+                    setFilterOpen(null);
                   }}
                 >
-                  <RotateCcw />
-                  <span>Reset</span>
+                  <SlidersHorizontal />
+                  Pinned only
+                  <Check className="sb-check" />
                 </button>
+                <div className="sb-menu-sep" />
+                {(
+                  [
+                    [
+                      "Provider",
+                      PROVIDER_NAMES[filterProvider] || filterProvider,
+                      allProviders,
+                      Boxes,
+                    ],
+                    ["Model", filterModel, allModels, Cpu],
+                  ] as const
+                ).map(([label, value, options, Icon]) => (
+                  <button
+                    key={label}
+                    disabled={!options.length}
+                    onClick={(e) => {
+                      e.currentTarget.parentElement?.focus({
+                        preventScroll: true,
+                      });
+                      setDetail(label);
+                    }}
+                  >
+                    <Icon />
+                    {label}
+                    <span className="sb-value">{value || "All"}</span>
+                    <ChevronRight />
+                  </button>
+                ))}
+                {hasFilters && (
+                  <>
+                    <div className="sb-menu-sep" />
+                    <button
+                      onClick={() => {
+                        setSortBy("recent");
+                        setPinnedFirst(true);
+                        clearFilters();
+                      }}
+                    >
+                      <RotateCcw />
+                      Reset view
+                    </button>
+                  </>
+                )}
               </>
             )}
           </div>
         )}
       </div>
-
+      {summary && (
+        <button
+          className="sb-clear"
+          aria-label="Clear filters"
+          title={summary}
+          onClick={clearFilters}
+        >
+          <span>{summary}</span>
+          <X />
+        </button>
+      )}
       {projectsOpen && (
         <div className="sb-group">
           {s.demo && (
@@ -476,9 +657,7 @@ export function SidebarSections({
             const rows = orderChats(
               proj.path,
               active ? s.sessions : sessionCache[proj.path] || [],
-              active
-                ? s.sessionMeta || []
-                : sessionMetaCache[proj.path] || [],
+              active ? s.sessionMeta || [] : sessionMetaCache[proj.path] || [],
             );
             const isPinned = !!pinnedProjects[proj.path];
             const isCollapsed = !!collapsed[proj.path];
@@ -519,10 +698,18 @@ export function SidebarSections({
                     <MoreHorizontal />
                   </button>
                   {menu?.key === pKey && (
-                    <div className="sb-menu" style={menuStyle(menu)}>
+                    <div
+                      tabIndex={-1}
+                      className="sb-menu"
+                      style={menuStyle(menu)}
+                    >
                       <button onClick={() => togglePinProject(proj.path)}>
                         {isPinned ? <PinOff /> : <Pin />}
                         {isPinned ? "Unpin" : "Pin"}
+                      </button>
+                      <button onClick={() => toggleArchiveProject(proj.path)}>
+                        <Folder />
+                        Archive
                       </button>
                       <button
                         onClick={() => {
@@ -535,13 +722,14 @@ export function SidebarSections({
                       </button>
                       <button
                         className="danger"
+                        disabled={loading || background.some(t => t.scope === proj.path) || (active && protectedTask)}
                         onClick={() => {
                           setMenu(null);
                           onRemoveProject(proj.path, active);
                         }}
                       >
                         <Trash2 />
-                        Remove
+                        Remove from sidebar
                       </button>
                     </div>
                   )}
@@ -560,12 +748,10 @@ export function SidebarSections({
                           }}
                         >
                           <button
-                            disabled={loading || (active && !!s.busy)}
-                            className={`sb-chat ${active && i === s.current ? "selected" : ""}`}
+                            disabled={loading}
+                            className={`sb-chat ${(active && i === s.current) ? "selected" : ""}`}
                             onClick={() =>
-                              active
-                                ? onResume(i)
-                                : onOpenProject(proj.path, i)
+                              active ? onResume(i) : onOpenProject(proj.path, i)
                             }
                           >
                             <span title={name}>{name}</span>
@@ -582,7 +768,11 @@ export function SidebarSections({
                             <MoreHorizontal />
                           </button>
                           {menu?.key === cKey && (
-                            <div className="sb-menu" style={menuStyle(menu)}>
+                            <div
+                              tabIndex={-1}
+                              className="sb-menu"
+                              style={menuStyle(menu)}
+                            >
                               <button
                                 onClick={() => togglePinChat(proj.path, name)}
                               >
@@ -592,14 +782,14 @@ export function SidebarSections({
                               {active && (
                                 <button
                                   className="danger"
-                                  disabled={!!s.busy}
+                                  disabled={loading || protectedTask || background.some(t => t.scope === (s.local ? "chat" : s.path) && t.key === s.sessionKeys?.[i])}
                                   onClick={() => {
                                     setMenu(null);
                                     onDeleteSession(i);
                                   }}
                                 >
                                   <Trash2 />
-                                  Remove
+                                  Delete chat
                                 </button>
                               )}
                             </div>
@@ -612,12 +802,16 @@ export function SidebarSections({
               </div>
             );
           })}
-          {!s.demo && !projectList.length && (
-            <button className="sb-proj-row" onClick={() => onOpenProject()}>
-              <FolderOpen />
-              <span>Open folder</span>
-            </button>
-          )}
+          {!s.demo &&
+            !projectList.length &&
+            (summary ? (
+              <div className="sb-empty">No matching projects</div>
+            ) : (
+              <button className="sb-proj-row" onClick={() => onOpenProject()}>
+                <FolderOpen />
+                <span>Open folder</span>
+              </button>
+            ))}
         </div>
       )}
 
@@ -628,9 +822,9 @@ export function SidebarSections({
           onClick={() => setRecentsOpen(!recentsOpen)}
         >
           <span>Recents</span>
-          {!recentsOpen && (
-            <ChevronDown style={{ transform: "rotate(-90deg)" }} />
-          )}
+          <ChevronDown
+            style={{ transform: recentsOpen ? "" : "rotate(-90deg)" }}
+          />
         </button>
       </div>
 
@@ -649,8 +843,8 @@ export function SidebarSections({
                   }}
                 >
                   <button
-                    disabled={loading || (recentsActive && !!s.busy)}
-                    className={`sb-chat sb-recent ${recentsActive && i === s.current ? "selected" : ""}`}
+                    disabled={loading}
+                    className={`sb-chat sb-recent ${(recentsActive && i === s.current) ? "selected" : ""}`}
                     onClick={() =>
                       recentsActive ? onResume(i) : onOpenChat(i)
                     }
@@ -669,7 +863,11 @@ export function SidebarSections({
                     <MoreHorizontal />
                   </button>
                   {menu?.key === rKey && (
-                    <div className="sb-menu" style={menuStyle(menu)}>
+                    <div
+                      tabIndex={-1}
+                      className="sb-menu"
+                      style={menuStyle(menu)}
+                    >
                       <button onClick={() => togglePinChat("chat", name)}>
                         {pinned ? <PinOff /> : <Pin />}
                         {pinned ? "Unpin" : "Pin"}
@@ -677,14 +875,14 @@ export function SidebarSections({
                       {recentsActive && (
                         <button
                           className="danger"
-                          disabled={!!s.busy}
+                          disabled={loading || protectedTask || background.some(t => t.scope === (s.local ? "chat" : s.path) && t.key === s.sessionKeys?.[i])}
                           onClick={() => {
                             setMenu(null);
                             onDeleteSession(i);
                           }}
                         >
                           <Trash2 />
-                          Remove
+                          Delete chat
                         </button>
                       )}
                     </div>
@@ -692,6 +890,8 @@ export function SidebarSections({
                 </div>
               );
             })
+          ) : summary ? (
+            <div className="sb-empty">No matching chats</div>
           ) : (
             !recentsActive && (
               <button
@@ -705,6 +905,42 @@ export function SidebarSections({
           )}
         </div>
       )}
+      {(() => {
+        const archivedList = projects.filter((p) => archivedProjects[p.path]);
+        if (!archivedList.length) return null;
+        return (
+          <div style={{ marginTop: 8 }}>
+            <button
+              className="sb-section-btn"
+              onClick={() => setArchivedOpen((v) => !v)}
+              aria-expanded={archivedOpen}
+            >
+              <ChevronRight className={`sb-arrow ${archivedOpen ? "open" : ""}`} />
+              <span>Archived ({archivedList.length})</span>
+            </button>
+            {archivedOpen &&
+              archivedList.map((proj) => (
+                <div key={proj.path} className="sb-row" style={{ opacity: 0.72 }}>
+                  <button
+                    className="sb-chat"
+                    style={{ flex: 1 }}
+                    onClick={() => onOpenProject(proj.path)}
+                  >
+                    <Folder />
+                    <span>{proj.name}</span>
+                  </button>
+                  <button
+                    className="sb-more"
+                    title="Unarchive"
+                    onClick={() => toggleArchiveProject(proj.path)}
+                  >
+                    <RotateCcw />
+                  </button>
+                </div>
+              ))}
+          </div>
+        );
+      })()}
     </div>
   );
 }

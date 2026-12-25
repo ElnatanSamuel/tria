@@ -1,32 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { writeAtomic } from "./write-atomic.mjs";
+import { withFileLock } from "./desktop-history.mjs";
 
-const hash = (text) => createHash("sha256").update(text).digest("hex");
-
-function readRaw(file) {
+function read(file) {
   try {
-    const raw = fs.readFileSync(file, "utf8");
-    return { data: JSON.parse(raw), hash: hash(raw) };
+    return JSON.parse(fs.readFileSync(file, "utf8"));
   } catch (error) {
-    if (error.code === "ENOENT") return { data: {}, hash: null };
+    if (error.code === "ENOENT") return {};
+    if (error instanceof SyntaxError)
+      throw Error("Corrupt preferences (" + file + "): " + error.message);
     throw error;
   }
 }
 
-function read(file) {
-  return readRaw(file).data;
-}
-
-function write(file, data) {
-  const temp = file + "." + randomUUID();
-  fs.writeFileSync(temp, JSON.stringify(data), { flag: "wx", mode: 0o600 });
-  try {
-    fs.renameSync(temp, file);
-  } finally {
-    fs.rmSync(temp, { force: true });
-  }
-}
+const write = (file, data) => writeAtomic(file, JSON.stringify(data), 0o600);
 
 // Preferences can change while another terminal owns a newer chat snapshot.
 // Merge only explicitly selected fields, never write back that stale chat.
@@ -44,7 +32,10 @@ export function preferences(home, project, db) {
 
   return (agent, { mode, model, routing } = {}) => {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const apply = (next, shared) => {
+    withFileLock(path.join(dir, ".prefs.lock"), () => {
+      const next = fs.existsSync(file) ? read(file) : structuredClone(initial);
+      const shared = read(defaults);
+      const beforeShared = JSON.stringify(shared);
       next.lastAgent = agent;
       if (agent !== "free") shared.lastAgent = agent;
       // Permission modes never travel to a different workspace.
@@ -58,26 +49,8 @@ export function preferences(home, project, db) {
         }
         (next.recent ??= {})[agent] = db.recent[agent] || [];
       }
-      return { next, shared };
-    };
-    const localSnap = readRaw(file);
-    const next = fs.existsSync(file) ? localSnap.data : structuredClone(initial);
-    const sharedSnap = readRaw(defaults);
-    const shared = sharedSnap.data;
-    apply(next, shared);
-    // Re-read once if another window changed defaults.json or local prefs concurrently.
-    const latestShared = readRaw(defaults);
-    const finalShared =
-      latestShared.hash !== sharedSnap.hash
-        ? apply(structuredClone(next), latestShared.data).shared
-        : shared;
-    const latestLocal = readRaw(file);
-    const finalLocal =
-      latestLocal.hash !== localSnap.hash
-        ? apply(latestLocal.data, structuredClone(finalShared)).next
-        : next;
-    write(file, finalLocal);
-    if (JSON.stringify(finalShared) !== JSON.stringify(latestShared.data))
-      write(defaults, finalShared);
+      write(file, next);
+      if (JSON.stringify(shared) !== beforeShared) write(defaults, shared);
+    });
   };
 }

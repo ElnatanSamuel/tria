@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { readDesktopPrefs } from "./desktopPrefs";
 import type { StudioCall, StudioSnapshot } from "./studioTypes";
 type Props = {
   call: StudioCall;
@@ -67,8 +68,13 @@ export function ApprovalForm({ call, flash, locked }: Props) {
     </div>
   ) : (
     <div className="st-item">
+      <div className="st-item-info">
+        <strong>Allow an exact command</strong>
+        <small>Add a command Tria can run without asking.</small>
+      </div>
       <button
         className="studio-btn sm"
+        style={{ marginLeft: "auto", flexShrink: 0 }}
         disabled={locked}
         onClick={() => toggle(true)}
       >
@@ -446,25 +452,65 @@ export function AccountLimits({
 }) {
   const [checks, set] = useState<Record<string, StoredLimit>>(readStoredLimits);
   const [loading, setLoading] = useState<Record<string, boolean>>({});
-  const providers = studio.providers.filter((p) => p.available);
+  const [orProfiles, setOrProfiles] = useState<ApiProfile[]>([]);
+  const [orUsage, setOrUsage] = useState<
+    Record<string, { usageDaily: number; limitRemaining: number | null; error?: string }>
+  >({});
+  const [orLoading, setOrLoading] = useState<Record<string, boolean>>({});
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const providers = studio.providers.filter(
+    (p) => p.installed && p.id !== "free" && p.id !== "api",
+  );
   const liveIds = providers
     .filter((p) => ["codex", "agy"].includes(p.id))
     .map((p) => p.id);
 
   async function check(provider: string) {
+    if (!mounted.current) return;
     setLoading((prev) => ({ ...prev, [provider]: true }));
     try {
       const data = await call<Group[]>("usage.limits", { provider });
+      if (!mounted.current) return;
       const next = writeStoredLimit(
         provider,
         data.length ? data : "No limits reported.",
       );
       set(next);
     } catch (e) {
+      if (!mounted.current) return;
       const entry: StoredLimit = { data: String(e), at: Date.now() };
       set((prev) => ({ ...prev, [provider]: entry }));
     } finally {
-      setLoading((prev) => ({ ...prev, [provider]: false }));
+      if (mounted.current)
+        setLoading((prev) => ({ ...prev, [provider]: false }));
+    }
+  }
+
+  async function checkOr(name: string) {
+    if (!mounted.current) return;
+    setOrLoading((prev) => ({ ...prev, [name]: true }));
+    try {
+      const res = await call<{ usageDaily: number; limitRemaining: number | null }>(
+        "profiles.usage",
+        { name, localOnly: readDesktopPrefs().localOnly },
+      );
+      if (!mounted.current) return;
+      setOrUsage((prev) => ({ ...prev, [name]: res }));
+    } catch (e) {
+      if (!mounted.current) return;
+      setOrUsage((prev) => ({
+        ...prev,
+        [name]: { usageDaily: 0, limitRemaining: null, error: String(e) },
+      }));
+    } finally {
+      if (mounted.current)
+        setOrLoading((prev) => ({ ...prev, [name]: false }));
     }
   }
 
@@ -472,7 +518,22 @@ export function AccountLimits({
     for (const id of liveIds) void check(id);
   }, [liveIds.join(",")]);
 
-  if (!providers.length) return null;
+  useEffect(() => {
+    let alive = true;
+    void call<{ profiles: ApiProfile[] }>("profiles.list")
+      .then((res) => {
+        if (!alive) return;
+        const list = (res?.profiles || []).filter((p) => p.template === "openrouter");
+        setOrProfiles(list);
+        for (const p of list) void checkOr(p.name);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  if (!providers.length && !orProfiles.length) return null;
   return (
     <div className="st-group">
       <div className="st-item">
@@ -484,6 +545,38 @@ export function AccountLimits({
           </small>
         </div>
       </div>
+      {orProfiles.map((p) => {
+        const u = orUsage[p.name];
+        const busy = !!orLoading[p.name];
+        return (
+          <div key={"or-" + p.name} className="st-item stack">
+            <div className="studio-row spread">
+              <strong>{p.name} (OpenRouter)</strong>
+              <button
+                type="button"
+                className="studio-btn sm"
+                aria-label={"Check " + p.name + " OpenRouter limits"}
+                disabled={busy}
+                onClick={() => void checkOr(p.name)}
+              >
+                {busy ? "Checking…" : u ? "Refresh" : "Check"}
+              </button>
+            </div>
+            {u?.error ? (
+              <small>{u.error}</small>
+            ) : u ? (
+              <small className="studio-hint">
+                Daily ${u.usageDaily.toFixed(4)}
+                {u.limitRemaining !== null
+                  ? ` · $${u.limitRemaining.toFixed(2)} remaining`
+                  : ""}
+              </small>
+            ) : (
+              <small className="studio-hint">Loading gateway balance…</small>
+            )}
+          </div>
+        );
+      })}
       {providers.map((p) => {
         const live = ["codex", "agy"].includes(p.id);
         const percent = claude?.utilization;
@@ -579,6 +672,236 @@ export function AccountLimits({
           </div>
         );
       })}
+    </div>
+  );
+}
+
+type ApiTemplate = {
+  id: string;
+  label: string;
+  baseUrl?: string;
+  auth: string;
+  keyEnv: string;
+};
+type ApiProfile = {
+  name: string;
+  template: string;
+  baseUrl: string;
+  model: string;
+  auth: string;
+  keyEnv: string;
+};
+
+export function ApiProfilesCard({
+  call,
+  flash,
+  locked,
+}: {
+  call: StudioCall;
+  flash: (text: string, err?: boolean) => void;
+  locked: boolean;
+}) {
+  const [templates, setTemplates] = useState<ApiTemplate[]>([]);
+  const [profiles, setProfiles] = useState<ApiProfile[]>([]);
+  const [open, setOpen] = useState(false);
+  const [tplId, setTplId] = useState("openrouter");
+  const [name, setName] = useState("openrouter");
+  const [baseUrl, setBaseUrl] = useState("https://openrouter.ai/api/v1");
+  const [model, setModel] = useState("");
+  const [keyEnv, setKeyEnv] = useState("OPENROUTER_API_KEY");
+  const [apiKey, setApiKey] = useState("");
+  const [status, setStatus] = useState<Record<string, string>>({});
+
+  async function refresh() {
+    try {
+      const res = await call<{ templates: ApiTemplate[]; profiles: ApiProfile[] }>(
+        "profiles.list",
+      );
+      setTemplates(res.templates || []);
+      setProfiles(res.profiles || []);
+    } catch {}
+  }
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  async function save() {
+    const tpl = templates.find((t) => t.id === tplId);
+    try {
+      await call("profiles.save", {
+        name,
+        template: tplId,
+        baseUrl,
+        model,
+        auth: tpl?.auth || "api-key",
+        keyEnv,
+        apiKey: apiKey || undefined,
+        localOnly: readDesktopPrefs().localOnly,
+      });
+      setApiKey("");
+      setOpen(false);
+      flash(`Saved ${name}`);
+      await refresh();
+    } catch (e) {
+      flash(String(e), true);
+    }
+  }
+
+  async function testProfile(p: ApiProfile) {
+    setStatus((prev) => ({ ...prev, [p.name]: "Testing…" }));
+    try {
+      const res = await call<{ ok: boolean; kind: string; message: string }>(
+        "profiles.test",
+        { name: p.name, localOnly: readDesktopPrefs().localOnly },
+      );
+      setStatus((prev) => ({
+        ...prev,
+        [p.name]: `${res.ok ? "✓" : "✗"} [${res.kind}] ${res.message}`,
+      }));
+    } catch (e) {
+      setStatus((prev) => ({ ...prev, [p.name]: String(e) }));
+    }
+  }
+
+  async function checkUsage(p: ApiProfile) {
+    setStatus((prev) => ({ ...prev, [p.name]: "Checking usage…" }));
+    try {
+      const res = await call<{
+        usageDaily: number;
+        limitRemaining: number | null;
+      }>("profiles.usage", { name: p.name, localOnly: readDesktopPrefs().localOnly });
+      setStatus((prev) => ({
+        ...prev,
+        [p.name]:
+          `Daily $${res.usageDaily.toFixed(4)}` +
+          (res.limitRemaining !== null
+            ? ` · $${res.limitRemaining.toFixed(2)} left`
+            : ""),
+      }));
+    } catch (e) {
+      setStatus((prev) => ({ ...prev, [p.name]: String(e) }));
+    }
+  }
+
+  return (
+    <div className="st-group" style={{ marginTop: 14 }}>
+      <div className="st-item">
+        <div className="st-item-info">
+          <strong>API providers</strong>
+          <small>
+            OpenRouter, OpenAI, Anthropic, Ollama, LM Studio &amp; custom gateways.
+            Keys stay in your OS keychain — never sent to Tria.
+          </small>
+        </div>
+        <button
+          className="studio-btn sm"
+          disabled={locked}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? "Close" : "+ Add provider"}
+        </button>
+      </div>
+      {open && (
+        <div className="st-item stack">
+          <div className="studio-row">
+            <select
+              className="studio-select"
+              aria-label="Provider template"
+              value={tplId}
+              onChange={(e) => {
+                const id = e.target.value;
+                const tpl = templates.find((t) => t.id === id);
+                setTplId(id);
+                setName(id);
+                setBaseUrl(tpl?.baseUrl || "");
+                setKeyEnv(tpl?.keyEnv || "");
+              }}
+            >
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+            <input
+              className="studio-input"
+              aria-label="Profile name"
+              placeholder="Profile name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </div>
+          <input
+            className="studio-input"
+            aria-label="Base URL"
+            placeholder="https://openrouter.ai/api/v1"
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+          />
+          <div className="studio-row">
+            <input
+              className="studio-input"
+              aria-label="Default model"
+              placeholder="Model ID (optional)"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+            />
+            <input
+              className="studio-input"
+              aria-label="API key env var"
+              placeholder="ENV_VAR (optional)"
+              value={keyEnv}
+              onChange={(e) => setKeyEnv(e.target.value)}
+            />
+          </div>
+          <input
+            className="studio-input"
+            type="password"
+            aria-label="API key"
+            placeholder="Paste API key (stored in OS keychain)"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+          />
+          <div className="studio-row">
+            <button className="studio-btn primary sm" onClick={() => void save()}>
+              Save provider
+            </button>
+          </div>
+        </div>
+      )}
+      {profiles.map((p) => (
+        <div key={p.name} className="st-item stack">
+          <div className="studio-row spread">
+            <div>
+              <strong>{p.name}</strong>
+              <small style={{ marginLeft: 8, opacity: 0.7 }}>{p.baseUrl}</small>
+            </div>
+            <div className="studio-row">
+              <button className="studio-btn sm" onClick={() => void testProfile(p)}>
+                Test
+              </button>
+              {p.template === "openrouter" && (
+                <button className="studio-btn sm" onClick={() => void checkUsage(p)}>
+                  Usage
+                </button>
+              )}
+              <button
+                className="studio-btn danger sm"
+                onClick={() =>
+                  void call("profiles.remove", { name: p.name }).then(() => {
+                    flash(`Removed ${p.name}`);
+                    void refresh();
+                  })
+                }
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+          {status[p.name] && <small className="studio-hint">{status[p.name]}</small>}
+        </div>
+      ))}
     </div>
   );
 }

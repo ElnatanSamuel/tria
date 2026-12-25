@@ -116,7 +116,14 @@ export function guardedSpawn(
         env: { ...env, TMP: scratch, TEMP: scratch, TMPDIR: scratch },
       },
     );
+    const onExit = () => {
+      try {
+        cleanup();
+      } catch {}
+    };
+    process.once("exit", onExit);
     child.once("close", () => {
+      process.removeListener("exit", onExit);
       try {
         cleanup();
       } catch {

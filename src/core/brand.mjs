@@ -1,4 +1,4 @@
-// Terminal approximation of assets/tria.png. No runtime image decoder.
+// Terminal approximation of desktop/src/logo.svg. No runtime image decoder.
 export const knot = [
   "⠀⠀⠀⣠⡶⢷⣄⠀⠀⠀",
   "⠀⠀⠈⢿⣀⣀⣿⠁⠀⠀",

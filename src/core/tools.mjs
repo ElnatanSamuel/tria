@@ -54,6 +54,7 @@ export function skills() {
   return found;
 }
 export function mcpArgs(agent, op, name, url) {
+  if(agent==="api") throw Error("MCP requires a native CLI.");
   if (op === "list") return ["mcp", "list"];
   if (!/^[a-zA-Z][\w-]{0,60}$/.test(name || ""))
     throw Error("Use a server name like docs.");

@@ -9,15 +9,14 @@ export function usageSummary(sessions, now = new Date()) {
     missing = 0;
   for (const session of sessions)
     for (const { at, usage: u } of session.turns) {
-      if (!at || at < week || at > now) continue;
+      if (!at || at < week) continue;
       const {input,output,total}=tokens(u);
 
       const count =
-        total ??
-        (Number.isFinite(input) || Number.isFinite(output)
+        Number.isFinite(input) || Number.isFinite(output)
           ? (Number.isFinite(input) ? input : 0) +
             (Number.isFinite(output) ? output : 0)
-          : NaN);
+          : (total ?? NaN);
       if (!Number.isFinite(count)) {
         missing++;
         continue;
@@ -34,7 +33,7 @@ export function providerUsage(sessions, installed, now = new Date()) {
   since.setDate(since.getDate()-6);
   const groups=new Map(installed.map(a=>[a,[]]));
   for(const session of sessions) for(const turn of session.turns || []){
-    if(!turn.at || turn.at<since || turn.at>now) continue;
+    if(!turn.at || turn.at<since) continue;
     const a=turn.a || "Unknown";
     if(!groups.has(a)) groups.set(a,[]);
     groups.get(a).push(turn);
@@ -179,6 +178,18 @@ export function tokenLine(stats, compact = false) {
     f(stats.cache)
   );
 }
+export function promptSavings(turns) {
+  let count = 0, baseline = 0, sent = 0;
+  for (const {promptSize: p} of turns) {
+    if (!(p?.baseline > 0) || ![p.baseline, p.request, p.added].every(Number.isSafeInteger)) continue;
+    count++;
+    baseline += p.baseline;
+    sent += p.request + p.added;
+  }
+  const saved = baseline - sent;
+  return { count, baseline, sent, saved, percent: baseline ? Math.round(1000 * saved / baseline) / 10 : 0 };
+}
+
 export function usageReport(session, sessions, budget, lean, width = 88) {
   const barWidth = Math.max(6, Math.min(22, width - 52));
   const turns = session.turns;
@@ -215,9 +226,16 @@ export function usageReport(session, sessions, budget, lean, width = 88) {
   };
 
   const used = spent(turns);
+  const savings = promptSavings(turns);
   return [
     "Session · " + turns.length + " completed requests",
     scope(turns),
+    ...(savings.count ? [
+      "Prompt reduction " + formatBar(savings.percent, barWidth) + " " + savings.percent + "%",
+      fmt(savings.baseline) + " B baseline → " + fmt(savings.sent) + " B sent · " + fmt(savings.saved) + " B saved",
+      savings.count + " requests compared with repeated rules, notes and standard handoffs.",
+      "Prompt bytes only. Provider billing and internal tool calls vary.",
+    ] : []),
     budget
       ? capacity("Budget", used, budget, barWidth) + " · input + output"
       : "Budget   Off · /budget 100000",
@@ -244,6 +262,7 @@ export function usageReport(session, sessions, budget, lean, width = 88) {
 export function spent(turns) {
   return turns.reduce((s, t) => {
     const v = tokens(t.usage);
+    if (v.input === undefined && v.output === undefined) return s + (v.total ?? 0);
     return s + (v.input ?? 0) + (v.output ?? 0);
   }, 0);
 }

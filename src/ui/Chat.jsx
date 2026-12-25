@@ -123,8 +123,13 @@ export function FilesPane({ files, index, accent, width, height, safe }) {
   const selected = files[index];
   const listRows = Math.min(
     files.length || 1,
-    Math.max(3, Math.floor(height / 3)),
+    Math.max(2, Math.min(6, Math.floor(height / 4))),
   );
+  const listStart = Math.max(
+    0,
+    Math.min(index - Math.floor(listRows / 2), Math.max(0, files.length - listRows)),
+  );
+  const visibleFiles = files.slice(listStart, listStart + listRows);
   const diffRows = Math.max(3, height - listRows - 4);
   const diffLines = formatDiffLines(selected?.diff, diffRows);
   const contentWidth = Math.max(12, width - 3);
@@ -144,7 +149,7 @@ export function FilesPane({ files, index, accent, width, height, safe }) {
     >
       <Box justifyContent="space-between">
         <Text bold color={accent}>
-          Session ({files.length})
+          Changes ({files.length})
         </Text>
         <Text dimColor>Ctrl+↑↓ · Ctrl+O</Text>
       </Box>
@@ -152,7 +157,8 @@ export function FilesPane({ files, index, accent, width, height, safe }) {
         <Text dimColor>No changes in this chat.</Text>
       ) : (
         <>
-          {files.slice(0, listRows).map((f, i) => {
+          {visibleFiles.map((f, offset) => {
+            const i = listStart + offset;
             const active = i === index;
             const stats =
               f.added || f.removed ? ` +${f.added} -${f.removed}` : "";
@@ -176,7 +182,10 @@ export function FilesPane({ files, index, accent, width, height, safe }) {
             );
           })}
           {selected && (
-            <Box flexDirection="column" marginTop={1}>
+            <Box flexDirection="column">
+              <Text dimColor wrap="truncate">
+                {"─".repeat(contentWidth)}
+              </Text>
               <Text bold dimColor wrap="truncate">
                 {safe(selected.path)}
               </Text>

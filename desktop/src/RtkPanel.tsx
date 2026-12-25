@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { StudioCall, StudioSnapshot } from "./studioTypes";
 
 type Gain = {
@@ -33,6 +33,8 @@ export function RtkPanel({
   const [data, show] = useState<Gain>();
   const [open, toggle] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const installingRef = useRef(false);
   const [message, notify] = useState("");
   const refresh = useCallback(async () => {
     setBusy(true);
@@ -49,6 +51,9 @@ export function RtkPanel({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+  useEffect(() => () => {
+    if (installingRef.current) void call("rtk.cancel").catch(() => {});
+  }, [call]);
   const selected = options.find((p) => p.id === provider);
   const connected = data?.connected?.includes(provider);
   const configured = options.filter((p) => data?.connected?.includes(p.id));
@@ -63,12 +68,15 @@ export function RtkPanel({
   };
   async function configure() {
     setBusy(true);
+    const willInstall = !data?.installed;
+    installingRef.current = willInstall;
+    setInstalling(willInstall);
     notify("");
     try {
       const result = await call<{ configured: boolean }>("rtk.configure", {
         provider,
         confirm: true,
-        install: !data?.installed,
+        install: willInstall,
       });
       toggle(false);
       notify(
@@ -80,8 +88,14 @@ export function RtkPanel({
     } catch (e) {
       notify(String(e).slice(0, 320));
     } finally {
+      installingRef.current = false;
+      setInstalling(false);
       setBusy(false);
     }
+  }
+  async function cancelInstall() {
+    await call("rtk.cancel").catch(() => {});
+    notify("RTK installation cancelled.");
   }
   const stats = data?.summary;
   const percent = Math.max(0, Math.min(100, stats?.avg_savings_pct || 0));
@@ -191,6 +205,14 @@ export function RtkPanel({
                 )}
               </small>
               <div className="studio-row">
+                {installing && (
+                  <button
+                    className="studio-btn sm"
+                    onClick={() => void cancelInstall()}
+                  >
+                    Cancel install
+                  </button>
+                )}
                 {!connected && (
                   <button
                     className="studio-btn primary sm"

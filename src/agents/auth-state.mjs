@@ -15,6 +15,8 @@ const labels = {
   managed: "Managed externally",
   missing: "Not installed",
 };
+const HELP_TTL_MS = 5 * 60 * 1000;
+const helpCache = new Map();
 
 // Never forward provider output (which can contain account identifiers or key fragments).
 export async function authState(agent, run = execTool, signal) {
@@ -36,11 +38,13 @@ export async function authState(agent, run = execTool, signal) {
     ...result("managed"),
     label: "Signed in · external",
   });
-  if (
+  const geminiExternal =
     agent === "gemini" &&
-    (env.GEMINI_API_KEY || env.GOOGLE_API_KEY || env.GOOGLE_GENAI_USE_VERTEXAI)
-  )
-    return result("managed");
+    Boolean(
+      env.GEMINI_API_KEY ||
+        env.GOOGLE_API_KEY ||
+        env.GOOGLE_GENAI_USE_VERTEXAI,
+    );
   const probe = async (args, environment = env) => {
     try {
       const { stdout, stderr } = await run(agent, args, {
@@ -102,9 +106,30 @@ export async function authState(agent, run = execTool, signal) {
     } catch {}
     return result(external ? "managed" : "unknown");
   }
-  const help = await probe(["--help"]);
+  const helpKey = `${agent}:${run === execTool ? "default" : "custom"}`;
+  const probeCached = async (args, environment = env) => {
+    const k = `${helpKey}:${environment === env ? "env" : "native"}:${args.join(" ")}`;
+    if (run === execTool) {
+      const hit = helpCache.get(k);
+      if (hit && Date.now() - hit.at < HELP_TTL_MS) return hit.res;
+    }
+    const res = await probe(args, environment);
+    if (run === execTool && res.ok) helpCache.set(k, { res, at: Date.now() });
+    return res;
+  };
+  const geminiEnv = geminiExternal
+    ? Object.fromEntries(
+        Object.entries(env).filter(
+          ([k]) =>
+            k !== "GEMINI_API_KEY" &&
+            k !== "GOOGLE_API_KEY" &&
+            k !== "GOOGLE_GENAI_USE_VERTEXAI",
+        ),
+      )
+    : env;
+  const help = await probeCached(["--help"], geminiEnv);
   if (agent === "agy" && /^\s*login\s/m.test(help.text)) {
-    const flags = await probe(["login", "--help"]);
+    const flags = await probeCached(["login", "--help"]);
     if (/--status\b/.test(flags.text)) {
       const r = await probe(["login", "--status"]);
       if (r.ok) return result("in", /^\s*logout\s/m.test(help.text));
@@ -113,13 +138,18 @@ export async function authState(agent, run = execTool, signal) {
   }
   // Never send "auth status" to a CLI that could treat it as a paid prompt.
   if (agent === "gemini" && /^\s*(?:gemini )?auth\s/m.test(help.text)) {
-    const flags = await probe(["auth", "--help"]);
-    if (/^\s*(?:gemini auth )?status\s/m.test(flags.text))
-      return parse(
-        await probe(["auth", "status"]),
+    const flags = await probeCached(["auth", "--help"], geminiEnv);
+    if (/^\s*(?:gemini auth )?status\s/m.test(flags.text)) {
+      const native = parse(
+        await probe(["auth", "status"], geminiEnv),
         /^\s*(?:gemini auth )?logout\s/m.test(flags.text),
       );
+      if (native.status === "in") return native;
+      if (geminiExternal) return managed();
+      return native;
+    }
   }
+  if (geminiExternal) return managed();
   return result("unknown");
 }
 

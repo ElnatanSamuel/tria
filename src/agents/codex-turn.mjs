@@ -3,7 +3,7 @@ import { stopGroup } from "../core/controls.mjs";
 import { spawn } from "../core/process.mjs";
 import { createInterface } from "node:readline";
 import { envFor } from "./profiles.mjs";
-import { codexPolicy, permission, questions, mcpForm } from "./interaction.mjs";
+import { codexPolicy, hasBlockedPath, permission, questions, mcpForm } from "./interaction.mjs";
 
 export async function codexReply(
   method,
@@ -27,7 +27,11 @@ export async function codexReply(
       "item/commandExecution/requestApproval",
     ].includes(method)
   ) {
+    const blocked =
+      mode === "plan" &&
+      hasBlockedPath(p?.locations, p?.rawInput || p);
     const permit =
+      !blocked &&
       (mode !== "plan" ||
         (manualCommands &&
           method === "item/commandExecution/requestApproval")) &&
@@ -54,6 +58,7 @@ export async function codexTurn({
   update,
   onStep,
   onThinking,
+  onThreadUsage,
   ask,
   mode,
   manualCommands,
@@ -64,7 +69,7 @@ export async function codexTurn({
   signal.throwIfAborted();
   const proc = spawn("codex", ["app-server"], {
     cwd: cwd || process.cwd(),
-    env: envFor("codex"),
+    env: envFor("codex", cwd),
     detached: true,
   });
   let error = "",
@@ -197,9 +202,9 @@ export async function codexTurn({
           } else if (p.item.type === "commandExecution") {
             if (onStep && mode !== "plan") {
               commands.add(p.item.id);
-              finishCommands ??= watchChanges(
+              finishCommands ??= await watchChanges(
                 ({ title, detail, lines }) => pushStep(title, detail, lines),
-                { cwd },
+                { cwd, cooperative: true },
               );
             }
             const reads =
@@ -235,11 +240,7 @@ export async function codexTurn({
             p.item.type === "commandExecution" &&
             commands.delete(p.item.id)
           ) {
-            if (commands.size) finishCommands?.flush();
-            else {
-              finishCommands?.();
-              finishCommands = undefined;
-            }
+            finishCommands?.flush();
           }
           if (p.item.type === "fileChange" && p.item.status === "completed") {
             for (const change of p.item.changes?.length
@@ -268,6 +269,7 @@ export async function codexTurn({
           }
           break;
         case "thread/tokenUsage/updated": {
+          onThreadUsage?.(p.tokenUsage.total);
           const t = p.tokenUsage.last;
           usage = {
             input_tokens: t.inputTokens,

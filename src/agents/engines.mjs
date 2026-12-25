@@ -1,6 +1,8 @@
+import { apiInfo, apiTurn } from "./api.mjs";
 import { quotaReport } from "../core/usage.mjs";
 import { codexModels, agyModels } from "./effort.mjs";
 import { agyTurn } from "./agy-turn.mjs";
+import { geminiTurn } from "./gemini-turn.mjs";
 import {guardedSpawn} from "./guard.mjs";
 import { watchChanges } from "./activity.mjs";
 import { stopGroup } from "../core/controls.mjs";
@@ -15,12 +17,12 @@ import os from "node:os";
 import { execTool } from "../core/process.mjs";
 import { createInterface } from "node:readline";
 import { account } from "./account.mjs";
-export const agents = ["codex", "claude", "gemini", "agy", "free"];
+export const agents = ["codex", "claude", "gemini", "agy", "free", "api"];
 import { includeLocalProviders, detect } from "./providers.mjs";
 includeLocalProviders();
 export const installed = [];
 export function refreshProviders() {
-  installed.splice(0, installed.length, ...agents.filter((a) => detect(a)));
+  installed.splice(0, installed.length, ...agents.filter((a) => a === "api" ? !!apiInfo() : detect(a)));
 }
 refreshProviders();
 export const exec = async (a, args, raw = false, signal, cwd) => {
@@ -28,7 +30,7 @@ export const exec = async (a, args, raw = false, signal, cwd) => {
     await execTool(a, args, {
       ...(cwd ? { cwd } : {}),
       signal,
-      env: envFor(a),
+      env: envFor(a, cwd),
       timeout: 15000,
       maxBuffer: 2000000,
     })
@@ -41,15 +43,23 @@ export async function quotaData(a,signal){
   throw Error("Account limits are not available for this provider.");
 }
 export async function limits(a, signal, width) {
+  if (a === "api") return "Check your API provider dashboard for quotas.";
   if (a === "free") return "Check the Custom Gateway dashboard for quota.";
   if(a==="agy"||a==="codex")return quotaReport(a,await quotaData(a,signal),width);
   return a === "claude"
     ? "Check /usage in Claude Code for account limits."
     : "Check /stats in Gemini CLI for account limits.";
 }
-export async function models(a) {
+const modelDiscoveryCache = new Map();
+const MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export async function models(a, signal) {
+  if (a === "api") return apiInfo() ? [apiInfo().model] : [];
   if (a === "codex") return (await codexModels()).map((x) => x.model);
   if (["claude", "free", "gemini"].includes(a)) {
+    const cached = modelDiscoveryCache.get(a);
+    if (cached && Date.now() - cached.at < MODEL_CACHE_TTL_MS)
+      return cached.list;
     const google = a === "gemini";
     const keys = google
       ? ["GEMINI_MODEL"]
@@ -85,13 +95,15 @@ export async function models(a) {
     }
     const bin = google ? "gemini" : "claude";
     try {
-      const help = await exec(bin, ["--help"], false, undefined, os.tmpdir());
+      const help = await exec(bin, ["--help"], false, signal, os.tmpdir());
       if (/^\s+models\s+.*list/im.test(help)) {
-        const result = await exec(bin, ["models", "list"], false, undefined, os.tmpdir());
-        names.push(...(result.match(/\b(?:gemini|claude)-[\w.-]+/gi) || []));
+        const result = await exec(bin, ["models", "list"], false, signal, os.tmpdir());
+        names.push(...(result.match(/\b(?:gemini|claude)-[\w.:-]+/gi) || []));
       }
-    } catch {}
-    return [
+    } catch (e) {
+      signal?.throwIfAborted?.();
+    }
+    const list = [
       ...new Set(
         [
           ...names,
@@ -102,6 +114,8 @@ export async function models(a) {
         ),
       ),
     ];
+    modelDiscoveryCache.set(a, { list, at: Date.now() });
+    return list;
   }
   return agyModels();
 }
@@ -285,7 +299,7 @@ export function toolStep(name, input) {
       .slice(0, 100),
   };
 }
-export function run(
+export async function run(
   a,
   model,
   prompt,
@@ -295,6 +309,7 @@ export function run(
   role = "chat",
   options,
 ) {
+  if (a === "api") return apiTurn(model,prompt,files,signal,options);
   if (options && a === "codex")
     return codexTurn({ model, prompt, files, signal, update, ...options });
   const [args, input] = request(a, model, prompt, files);
@@ -311,6 +326,15 @@ export function run(
       update,
       ...options,
     });
+  if (a === "gemini" && options?.ask)
+    return geminiTurn({
+      model,
+      prompt: input,
+      role,
+      signal,
+      update,
+      ...options,
+    });
   const duplex = options && (a === "claude" || a === "free");
   if (options) {
     args.push(...cliFlags(a, options.mode, options.id));
@@ -321,52 +345,53 @@ export function run(
     }
   }
 
+  let text = "",
+    activity = "",
+    err = "",
+    failure = "",
+    usage,
+    claudeWindow,
+    actual = model,
+    partial = false;
+  let replyStart = 0;
+  const steps = [];
+  const toolBlocks = new Map();
+  const seenTools = new Set();
+  const tool = (id, name, input) => {
+    if (id && seenTools.has(id)) return;
+    if (id) seenTools.add(id);
+    recordStep(toolStep(name, input), id);
+  };
+  const recordStep = (step, toolId) => {
+    if (!step?.title) return;
+    const last = steps.at(-1);
+    if (
+      !toolId &&
+      !step.lines &&
+      last &&
+      last.title === step.title &&
+      last.detail === step.detail
+    )
+      return;
+    const previous = text.slice(replyStart).split("```tria-edit")[0].trim();
+    if (previous && options?.onThinking)
+      options.onStep?.({ title: "Progress", detail: previous });
+    if (text && !text.endsWith("\n\n")) text += "\n\n";
+    replyStart = text.length;
+    steps.push(step);
+    if (steps.length > 40) steps.shift();
+    activity = step.title + (step.detail ? " " + step.detail : "");
+    options?.onStep?.(step);
+  };
+  // Record the initial files before a fast CLI can change them.
+  const finishChanges = options?.onStep && options.mode !== "plan"
+    ? await watchChanges(recordStep, { cwd: options?.cwd, cooperative: true })
+    : undefined;
   return new Promise((resolve, reject) => {
-    let text = "",
-      activity = "",
-      err = "",
-      failure = "",
-      usage,
-      claudeWindow,
-      actual = model,
-      partial = false;
-    let replyStart = 0;
-    const steps = [];
-    const toolBlocks = new Map();
-    const seenTools = new Set();
-    const tool = (id, name, input) => {
-      if (id && seenTools.has(id)) return;
-      if (id) seenTools.add(id);
-      recordStep(toolStep(name, input), id);
-    };
-    const recordStep = (step, toolId) => {
-      if (!step?.title) return;
-      const last = steps.at(-1);
-      if (
-        !toolId &&
-        !step.lines &&
-        last &&
-        last.title === step.title &&
-        last.detail === step.detail
-      )
-        return;
-      const previous = text.slice(replyStart).split("```tria-edit")[0].trim();
-      if (previous && options?.onThinking)
-        options.onStep?.({ title: "Progress", detail: previous });
-      if (text && !text.endsWith("\n\n")) text += "\n\n";
-      replyStart = text.length;
-      steps.push(step);
-      if (steps.length > 40) steps.shift();
-      activity = step.title + (step.detail ? " " + step.detail : "");
-      options?.onStep?.(step);
-    };
-    // Record the initial files before a fast CLI can change them.
-    const finishChanges = options?.onStep && options.mode !== "plan"
-      ? watchChanges(recordStep, { cwd: options?.cwd })
-      : undefined;
     let p;
     try {
-      ({child:p}=guardedSpawn(a==="free"?"claude":a,args,options?.mode,{cwd:options?.cwd,env:envFor(a)}));
+      signal.throwIfAborted();
+      ({child:p}=guardedSpawn(a==="free"?"claude":a,args,options?.mode,{cwd:options?.cwd,env:envFor(a,options?.cwd)}));
     } catch(error){
       finishChanges?.();
       throw error;

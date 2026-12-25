@@ -16,7 +16,6 @@ export function emptyRecord() {
     filesChanged: [],
     completed: [],
     remaining: [],
-    failed: [],
     tests: [],
   };
 }
@@ -90,7 +89,36 @@ export function formatRecord(record, notes = "") {
     parts.push("Files changed: " + r.filesChanged.join(", "));
   if (r.completed.length) parts.push("Completed: " + r.completed.join(" | "));
   if (r.remaining.length) parts.push("Remaining: " + r.remaining.join(" | "));
-  if (r.failed.length) parts.push("Failed: " + r.failed.join(" | "));
   if (r.tests.length) parts.push("Tests: " + r.tests.join(" | "));
   return parts.length ? "Project record:\n" + parts.join("\n") : "";
+}
+
+export function previewHandoff(record, notes = "", exclude = []) {
+  if (!record) return { sections: [], totalBytes: 0, text: "" };
+  const skip = new Set(exclude);
+  const r = { ...emptyRecord(), ...record };
+  const raw = [
+    ["objective", "Objective", r.objective],
+    ["constraints", "Constraints", notes],
+    ["decisions", "Decisions", r.decisions.join(" | ")],
+    ["filesInspected", "Files inspected", r.filesInspected.join(", ")],
+    ["filesChanged", "Files changed", r.filesChanged.join(", ")],
+    ["completed", "Completed", r.completed.join(" | ")],
+    ["remaining", "Remaining", r.remaining.join(" | ")],
+    ["tests", "Tests", r.tests.join(" | ")],
+  ];
+  const sections = raw
+    .filter(([id, , val]) => val && !skip.has(id))
+    .map(([id, label, val]) => {
+      const line = `${label}: ${val}`;
+      return { id, label, text: line, bytes: Buffer.byteLength(line, "utf8") };
+    });
+  const text = sections.length
+    ? "Project record:\n" + sections.map((s) => s.text).join("\n")
+    : "";
+  return {
+    sections,
+    totalBytes: Buffer.byteLength(text, "utf8"),
+    text,
+  };
 }

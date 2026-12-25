@@ -4,14 +4,20 @@ import {
   IgnoreEditor,
   AccountLimits,
   LimitWarningSetting,
+  ApiProfilesCard,
 } from "./SettingsPanels";
 import { RtkPanel } from "./RtkPanel";
+import {
+  AppearanceSettings,
+  GeneralDesktopSettings,
+  ShortcutsSettings,
+} from "./DesktopSettings";
 import { useEffect, useState } from "react";
 import {
   Settings,
   Sliders,
-  Shield,
   Sparkles,
+  Shield,
   Workflow,
   Cpu,
   Plug,
@@ -19,7 +25,6 @@ import {
   Gauge,
   Wrench,
   X,
-  Check,
   Search,
   FileText,
   Notebook,
@@ -32,6 +37,8 @@ import { RouteSelect } from "./RouteSelect";
 
 type Section =
   | "general"
+  | "appearance"
+  | "shortcuts"
   | "permissions"
   | "models"
   | "providers"
@@ -54,7 +61,21 @@ const navItems: {
     group: "Workspace",
     label: "General",
     icon: Sliders,
-    keywords: "cli model effort editor shortcuts",
+    keywords: "cli model effort editor verbose notifications local-only privacy version beta",
+  },
+  {
+    id: "appearance",
+    group: "Workspace",
+    label: "Appearance",
+    icon: Sparkles,
+    keywords: "theme dark oled slate accent color font size",
+  },
+  {
+    id: "shortcuts",
+    group: "Workspace",
+    label: "Keyboard shortcuts",
+    icon: Settings,
+    keywords: "keyboard shortcuts keys enter send hotkeys",
   },
   {
     id: "permissions",
@@ -150,6 +171,7 @@ const roleLabels: {
 ];
 
 type UsageData = {
+  savings?: { count: number; baseline: number; sent: number; saved: number; percent: number };
   claudeWindow?: {
     rateLimitType: string;
     resetsAt: number;
@@ -219,8 +241,20 @@ export function SettingsStudio({
   );
   const [confirmFonts, setConfirmFonts] = useState(false);
   const [provider, setProvider] = useState(
-    studio.settings.agent === "free" ? "claude" : studio.settings.agent,
+    ["free","api"].includes(studio.settings.agent) ? "claude" : studio.settings.agent,
   );
+  useEffect(() => {
+    const installed = studio.providers.filter(
+      (p) => p.installed && !["free","api"].includes(p.id),
+    );
+    if (!installed.some((p) => p.id === provider)) {
+      const next =
+        studio.settings.agent && !["free","api"].includes(studio.settings.agent)
+          ? studio.settings.agent
+          : installed[0]?.id || "claude";
+      setProvider(next);
+    }
+  }, [studio.settings.agent, studio.providers]);
   const [removing, setRemoving] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -513,6 +547,59 @@ export function SettingsStudio({
 
                   <div className="st-item">
                     <div className="st-item-info">
+                      <strong>Economy mode (token saver)</strong>
+                      <small>
+                        Compresses prompts locally, tightens history/handoff
+                        budgets, and strips filler to cut token cost.
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className={`studio-btn sm ${studio.settings.economyMode ? "primary" : ""}`}
+                      aria-label="Economy mode"
+                      aria-pressed={studio.settings.economyMode}
+                      onClick={() =>
+                        void update(
+                          { economyMode: !studio.settings.economyMode },
+                          studio.settings.economyMode
+                            ? "Economy mode off"
+                            : "Economy mode on · saving tokens",
+                        )
+                      }
+                    >
+                      {studio.settings.economyMode ? "On" : "Off"}
+                    </button>
+                  </div>
+
+                  <div className="st-item">
+                    <div className="st-item-info">
+                      <strong>Pipeline suggestions</strong>
+                      <small>
+                        Offer a 1-click multi-agent pipeline (Plan → Code → UI
+                        Polish → Audit) when a prompt looks like a full app or
+                        multi-file feature.
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className={`studio-btn sm ${studio.settings.pipelineSuggestions ? "primary" : ""}`}
+                      aria-label="Pipeline suggestions"
+                      aria-pressed={studio.settings.pipelineSuggestions}
+                      onClick={() =>
+                        void update(
+                          { pipelineSuggestions: !studio.settings.pipelineSuggestions },
+                          studio.settings.pipelineSuggestions
+                            ? "Pipeline suggestions off"
+                            : "Pipeline suggestions on",
+                        )
+                      }
+                    >
+                      {studio.settings.pipelineSuggestions ? "On" : "Off"}
+                    </button>
+                  </div>
+
+                  <div className="st-item">
+                    <div className="st-item-info">
                       <strong>Open files in editor</strong>
                       <small>
                         App launched when clicking file links in replies or
@@ -582,30 +669,16 @@ export function SettingsStudio({
                   </div>
                 </div>
 
-                <div className="st-group">
-                  <div className="st-item stack">
-                    <div className="st-item-info">
-                      <strong>Keyboard shortcuts</strong>
-                    </div>
-                    <div className="st-shortcuts">
-                      <kbd>{mod}N</kbd>
-                      <span>New chat</span>
-                      <kbd>{mod}O</kbd>
-                      <span>Open project folder</span>
-                      <kbd>{mod}K</kbd>
-                      <span>Search / resume chat</span>
-                      <kbd>{mod},</kbd>
-                      <span>Open settings</span>
-                      <kbd>{mod}R</kbd>
-                      <span>Start or stop dictation</span>
-                      <kbd>Shift+Tab</kbd>
-                      <span>Cycle permission mode</span>
-                      <kbd>Esc</kbd>
-                      <span>Close dialog or stop running turn</span>
-                    </div>
-                  </div>
-                </div>
+                <GeneralDesktopSettings flash={flash} />
               </>
+            )}
+
+            {section === "appearance" && (
+              <AppearanceSettings flash={flash} />
+            )}
+
+            {section === "shortcuts" && (
+              <ShortcutsSettings mod={mod} flash={flash} />
             )}
 
             {section === "permissions" && (
@@ -640,6 +713,7 @@ export function SettingsStudio({
                         )}
                         <button
                           className="studio-btn danger sm"
+                          disabled={locked}
                           onClick={() =>
                             confirmClear ? void revoke() : setConfirmClear(true)
                           }
@@ -674,6 +748,7 @@ export function SettingsStudio({
                       </div>
                       <button
                         className="studio-btn sm"
+                        disabled={locked}
                         onClick={() => void revoke(scope, key)}
                       >
                         <Trash2 />
@@ -880,11 +955,13 @@ export function SettingsStudio({
             {section === "providers" && (
               <>
                 <ProviderAccounts
+                  call={call}
                   studio={studio}
                   accounts={accounts}
                   locked={locked}
                   useProvider={(id) => void update({ agent: id })}
                 />
+                <ApiProfilesCard call={call} flash={flash} locked={locked} />
               </>
             )}
 
@@ -1010,7 +1087,7 @@ export function SettingsStudio({
                       }}
                     >
                       {studio.providers
-                        .filter((p) => p.installed && p.id !== "free")
+                        .filter((p) => p.installed && !["free","api"].includes(p.id))
                         .map((p) => (
                           <option value={p.id} key={p.id}>
                             {p.label}
@@ -1066,6 +1143,7 @@ export function SettingsStudio({
                       disabled={
                         locked ||
                         mcpBusy ||
+                        studio.settings.mode === "plan" ||
                         !mcpName.trim() ||
                         !mcpUrl.trim() ||
                         !studio.available.includes(provider)
@@ -1097,6 +1175,7 @@ export function SettingsStudio({
                       disabled={
                         locked ||
                         mcpBusy ||
+                        studio.settings.mode === "plan" ||
                         !mcpName.trim() ||
                         !studio.available.includes(provider)
                       }
@@ -1268,6 +1347,21 @@ export function SettingsStudio({
                     call={call}
                     claude={usageData.claudeWindow}
                   />
+                )}
+                {usageData?.savings && usageData.savings.count > 0 && (
+                  <div className="st-group">
+                    <div className="st-item usage-provider">
+                      <div className="studio-row spread">
+                        <strong>Prompt reduction · this chat</strong>
+                        <span>{usageData.savings.percent}% · {fmtNum(usageData.savings.saved)} B saved</span>
+                      </div>
+                      <div className="us-bar-track">
+                        <div className="us-bar-fill" style={{ width: Math.max(0, usageData.savings.percent) + "%", background: "#89e8b7" }} />
+                      </div>
+                      <small>{fmtNum(usageData.savings.baseline)} B baseline → {fmtNum(usageData.savings.sent)} B sent across {usageData.savings.count} measured requests</small>
+                      <small>Compares repeated rules, notes and standard handoffs. Provider tool calls and billing vary.</small>
+                    </div>
+                  </div>
                 )}
                 {usageData && (
                   <div className="st-group">

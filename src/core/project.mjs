@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { directory } from "./project-index.mjs";
 import ignore from "ignore";
 
 export const policyFile = ".triaignore";
@@ -78,18 +79,21 @@ export function policy() {
   const realCwd = fs.realpathSync(cwd);
   const blocked = (f) => {
     const abs = path.resolve(f);
+    const check = (rel) =>
+      matcher.ignores(rel) ||
+      (!rel.endsWith("/") && matcher.ignores(rel + "/"));
     for (const base of cwd === realCwd ? [cwd] : [cwd, realCwd]) {
       const rel = path.relative(base, abs).split(path.sep).join("/");
       if (!rel) return false;
       if (!path.isAbsolute(rel) && !rel.startsWith("../") && rel !== "..")
-        return matcher.ignores(rel);
+        return check(rel);
     }
     const normalized = abs
       .slice(path.parse(abs).root.length)
       .split(path.sep)
       .filter(Boolean)
       .join("/");
-    return Boolean(normalized && matcher.ignores(normalized));
+    return Boolean(normalized && check(normalized));
   };
   return {
     blocked,
@@ -101,15 +105,17 @@ export function policy() {
     },
   };
 }
-export function tree() {
+export function tree(request = "") {
+  const terms = new Set(request.toLowerCase().match(/[a-z0-9_-]{3,}/g)?.slice(0, 100));
+  const relevant = name => terms.size && name.toLowerCase().split(".").some(t => terms.has(t));
   const { blocked } = policy(),
     out = ["."];
   function walk(dir, depth) {
     if (depth >= 4 || out.length >= 80) return;
-    for (const item of fs
-      .readdirSync(dir, { withFileTypes: true })
+    for (const item of directory(fs.realpathSync(dir)).slice()
       .sort(
         (a, b) =>
+          Number(relevant(b.name)) - Number(relevant(a.name)) ||
           Number(b.isDirectory()) - Number(a.isDirectory()) ||
           a.name.localeCompare(b.name),
       )) {

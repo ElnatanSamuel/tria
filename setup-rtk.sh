@@ -9,9 +9,9 @@ rtk --version
 for agent in codex claude gemini agy; do
   command -v "$agent" >/dev/null || continue
   case "$agent" in
-    codex) rtk init -g --codex ;;
-    claude) rtk init -g --agent claude ;;
-    gemini) rtk init -g --gemini ;;
-    agy) rtk init -g --agent antigravity ;;
+    codex) rtk init -g --codex || echo "RTK setup failed for codex" >&2 ;;
+    claude) rtk init -g --agent claude || echo "RTK setup failed for claude" >&2 ;;
+    gemini) rtk init -g --gemini || echo "RTK setup failed for gemini" >&2 ;;
+    agy) rtk init -g --agent antigravity || echo "RTK setup failed for agy" >&2 ;;
   esac
 done

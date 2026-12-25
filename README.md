@@ -1,12 +1,19 @@
-<p align="center"><img src="assets/tria.png" width="340" alt="Tria"></p>
+<p align="center"><img src="desktop/src/logo.svg" width="96" alt="Tria"></p>
 
 # Tria
 
-Run **Codex, Claude Code, Gemini CLI, and Antigravity** in one terminal. Switch agents during a conversation, pass work from one agent to the next, or compare several solutions to the same problem.
+Run **Codex, Claude Code, Gemini CLI, and Antigravity** in one terminal, or [bring your own API key](#bring-your-own-api-key). Switch agents during a conversation, pass work from one agent to the next, or compare several solutions to the same problem.
 
 **Public beta · macOS, Linux and Windows preview · Node.js 22+**
 
-[Install](#install) · [Desktop preview](desktop/README.md) · [Agents](#specialist-agents) · [Parallel](#parallel-tasks) · [Workflows](#build-a-repeatable-workflow) · [Shortcuts](#terminal-controls) · [Usage guide](docs/usage.md)
+[Install](#install) · [Changelog](CHANGELOG.md) · [Desktop preview](desktop/README.md) · [Test plan](TEST-PLAN.md) · [Agents](#specialist-agents) · [Parallel](#parallel-tasks) · [Workflows](#build-a-repeatable-workflow) · [Shortcuts](#terminal-controls) · [Usage guide](docs/usage.md)
+
+## Why people use Tria
+
+- **For builders & beginners:** One-click **Verify** / **Fix & re-verify**, plain-English failure hints (no walls of stack traces), inline **`/preview`** screenshots, **`Undo`** buttons right in the `Changes` pane, interactive multi-choice / multi-select / custom-answer questions across **all providers** (Codex, Claude, Antigravity, Gemini, and local/API models), and plain-English command warnings before risky steps run.
+- **For developers:** Switch between **Claude Code, Codex, Gemini CLI, Antigravity**, and **OpenRouter / OpenAI / Ollama / LM Studio** (OS keychain storage, zero plaintext keys). Grouped **activity rows** (`Read N files`, `Edited … +N −M`, `Running …`), multi-tab right pane (**Changes + File Opener + local Browser + Git & CI/CD**), `/git` worktree & PR manager (with automatic `node_modules`/`.venv` linking, zero-token `Sync main` & squash merge, merged-worktree pruning, secret-scanned commits, and `.github/workflows/ci.yml` generation), local **Playwright E2E + `.webm` video recording** (`runE2E` with auto-assigned free ports), `/deep-audit` (full-codebase scan writing `ISSUES.md`), `/frontend-polish`, and task-grouped diffs with **blast-radius** warnings.
+- **For researchers & scientists:** Clean **`.ipynb` cell-only diffing** (ignores noisy outputs/execution counts), side-by-side **`.png`/`.svg` plot previews**, **`/export evidence`** with environment & lockfile hash headers, up to **10 attachments per turn** with automatic `1568px` token-saving image downscaling, and a **Local-only privacy mode** that blocks remote API calls for unpublished data.
+- **Desktop comfort:** 4-step first-run setup (theme/accent, role presets that tune real defaults, CLI or API setup, optional referral poll), drag-resizable right pane with compact scrollable `Changes`, multi-tab `.md`/code/HTML preview, local dev-server **Browser** tab, and bounded memory for long sessions.
 
 ## Choose how to work
 
@@ -28,7 +35,7 @@ Install [Node.js 22 or later](https://nodejs.org/) with npm and Git. Open the ex
 node install.mjs
 ```
 
-Reopen your terminal, go to a trusted project and run `tria`. Use `/doctor` to check providers and optional tools. Sign in to at least one supported coding CLI.
+Reopen your terminal, go to a trusted project and run `tria`. Use `/doctor` to check providers and optional tools. Sign in to a supported coding CLI or start with `tria --api`.
 
 | Platform | Launcher | Desktop integration |
 | --- | --- | --- |
@@ -41,6 +48,18 @@ On Windows you can launch immediately from PowerShell with `& "$env:LOCALAPPDATA
 The installer builds a staged copy and tests it before switching the launcher. Font setup is optional. Run `/fonts` from Tools to install [Noto Serif Ethiopic](src/fonts/OFL.txt) for your account and add terminal font fallbacks to VS Code across projects. For unattended setup, set `TRIA_FONTS=1` before installing. Existing font settings are preserved on upgrade. The original `sh install.sh` command still works on macOS and Linux.
 
 **Verification status** — GitHub Actions runs the shared tests and installer checks on native macOS, Ubuntu and Windows runners. Skipped tests fail CI. [Run the checks from a Mac](docs/testing.md). Provider availability, tool restrictions and microphone access vary by OS. Run `/doctor` for a disposable filesystem probe.
+
+### Bring your own API key
+
+Use a provider that accepts OpenAI-compatible Chat Completions with a Bearer key. This works without a coding CLI. It is separate from the Claude Code Custom Gateway.
+
+- **Desktop** — Settings → Providers & Auth → Add API key. Enter the base URL, model ID and key. Choose **Use API**.
+- **Terminal** — start `tria --api` and follow the prompts. Key entry is hidden. Use `/api` to switch back while connected, and `/model` to select another model at the same endpoint.
+- **Endpoint** — use the provider's HTTPS base including any required version path, for example `https://api.example.com/v1`. Tria posts to `/chat/completions`. Loopback servers such as `http://127.0.0.1:1234/v1` can use HTTP and a blank key. Redirects are refused.
+
+Each CLI process or desktop workspace worker holds one connection in memory. Reconnect when it closes. Never paste keys into a chat, rule, URL or workflow. Connecting selects the profile locally. Your first approved request checks the remote credentials and may incur charges. Only use endpoints you trust with your project context.
+
+Try `/attach src/example.js` and ask for a review. Tria asks before sending each request, which can include recent history, a filtered tree, rules, workflow results and attached text. **Plan** allows advice. **Manual** also allows proposed edits with separate approval. You can select the API in a workflow. This initial adapter supports non-streaming text responses only. It cannot browse files, run tools, use MCP, handle media or join Parallel worktrees. Other protocols need a compatible gateway.
 
 ### Read-only requirements
 
@@ -151,6 +170,7 @@ New projects start in **Manual**. Use **Shift+Tab** to cycle supported modes or 
 A workflow can display **read step** beside your selected mode. Direct edits stay restricted during that stage. Commands such as `npm test` may still request approval and can have side effects. Provider restrictions still apply. See the [provider permission table](docs/usage.md#interactive-sessions-in-08-beta).
 
 - **Approvals.** Read the scope shown in the prompt. A session grant for `git status` covers `git status --short`. A different subcommand such as `git push` asks separately. Permanent grants match the exact command. Use `/permissions` to review or revoke grants.
+- **Context reuse.** On a resumed provider thread, Tria skips unchanged project rules and pinned notes for up to seven follow-ups. Changes are sent immediately. Permission instructions still apply every turn. If Antigravity reports a missing session during startup, Tria starts a fresh thread with recent chat and project context. Older provider-only details may be lost.
 - **Agent switches.** Tria shares recent conversation context, project notes, and relevant attachments with the selected provider. Handoffs are bounded. The next agent may need to reopen files or ask about older decisions.
 - **Local storage.** Chat history, preferences, and workflow definitions live under `~/.tria-cli/`. Treat these files as private. Avoid running two Tria sessions in the same project at once.
 - **Project rules.** Use `/rules` to manage project instructions. `TRIA.md` is shared with agents. Use `/ignore private/` to filter Tria's reads, project tree, and change previews. Native tools have their own filesystem permissions.
@@ -167,6 +187,33 @@ The footer tracks this session’s reported input, output and cache reads. Open 
 - **Get a warning** with `/budget 100000`. This project setting prompts before further requests once reported session input plus output reaches 80%. A running request or parallel batch can exceed the budget. Missing counts and failed requests may leave gaps. Use `/budget off` to disable it.
 - **Control Antigravity defaults** with `/agy-context`. Native keeps your existing configuration. Minimal starts a fresh ACP thread with `--include-default-customizations=false` on compatible versions, leaving global settings alone. Provider instructions, project rules and tools can still add context. Use `/clear` for a fresh Tria conversation too.
 
+### Prompt savings
+
+Open **Settings → Usage** in the desktop app or run `/usage local` in the CLI. The reduction bar compares the UTF-8 bytes sent for measured requests in this chat against the same prompts with repeated rules, pinned notes and the previous handoff limits. Older requests and parallel jobs without a baseline are excluded. Provider caching, tokenization and internal tool calls affect billing separately.
+
+Tria prioritizes matching names in the first project tree. A bounded in-memory index reuses unchanged directory listings and up to 8 MiB of file contents for change tracking. Tria still checks paths and exclusions.
+
+When handing work to another agent, Tria condenses repeated lines and passing TAP test logs, references duplicate outputs once, and gives each workflow step room in the handoff. Long excerpts favor errors, constraints and words from your request. After 24 turns or at high reported context usage, Tria narrows the handoff further. Excerpts can omit details. The original chat, current request and attachments stay intact. Native tool output inside a provider is outside this filter.
+
+To benchmark locally after building Tria, run `node tests/run.mjs` and save its TAP output. Run `node tests/bench-context.mjs < results.tap` from the repository root to replay the log as a review handoff and time two snapshots. This measures local processing and prompt size without calling a model.
+
+### Live provider comparison
+
+See the [pilot measurements and follow-up protocol](docs/provider-benchmarks.md) and [product assessment](docs/product-assessment.md).
+
+From the repository root, run `node tests/bench-live.mjs` to check the disposable fixture offline. It runs 121 pricing tests with one intentional failure. Each live command below uses **two fresh read-only requests per provider**, consumes quota and can incur charges.
+
+```sh
+node tests/bench-live.mjs --live codex
+node tests/bench-live.mjs --live agy --reverse
+node tests/bench-live.mjs --live claude
+node tests/bench-live.mjs --live codex --tools
+```
+
+Add `--gateway` only if you intend to use your configured custom Claude route. The default task includes the source and asks the model to avoid tools. The `--tools` variant requires a verification code from a temporary source file. It measures the whole interaction including native tool use. Tria compresses the test handoff only.
+
+Both variants check the failing test number, amount and corrected operator. Compare processed input, cache reads, output, elapsed time and correctness within the same provider and model. For repeated trials, alternate the order with `--reverse` and report failures alongside median results. One log-heavy comparison cannot predict typical costs or speed.
+
 ## Paste long logs or code
 
 Paste into the chat prompt. Tria folds blocks of at least five lines or 500 characters into a single item such as `[Pasted 120 lines]`. Enter sends the full text. Folding saves screen space.
@@ -182,12 +229,14 @@ Type `/` for shortcuts or start typing any command from `/tools` directly. For e
 | --- | --- |
 | **Tab** or `/` | Browse commands. Type a prefix to find saved workflows and skills. |
 | **Wheel**, **↑/↓**, **PgUp/PgDn** | Scroll the chat. Arrows select choices in menus. |
+| **Shift+Enter** | Insert a newline. Use **Ctrl+J** if your terminal sends identical Enter and Shift+Enter keys. |
 | **Shift+↑/↓** | Recall earlier prompts or return to your draft. |
 | **Drag over text** | Highlight text and release to copy. Use `/mouse select` for native selection and `/mouse` to switch back. |
 | **Ctrl+C twice** or `/exit` | Quit Tria. Press Ctrl+C again within two seconds to confirm. Another key cancels. |
 | **Ctrl+Y** or `/copy` | Copy the last answer or choose a question or full conversation. |
 | **Ctrl+T** | Expand activity and inline diffs. |
 | **Ctrl+O** then **Ctrl+E** | Toggle the session files pane and open the selected file. With an empty prompt, use **Ctrl+↑/↓** to change files. |
+| **Ctrl+V** or `/paste` | Attach a clipboard image to the next message. On macOS, **Ctrl+Cmd+Shift+4** copies a selection. **Cmd+Shift+4** normally saves a file instead. |
 | **Ctrl+A** | Attach or remove media. Backspace on an empty draft removes the last attachment. |
 | **Ctrl+R** | Start or finish dictation after voice setup. |
 | **Ctrl+K** or `/tasks` | Inspect running tasks and stop an agent or background check. |
@@ -250,11 +299,36 @@ Whisper recordings are limited to two minutes. For custom paths, set `TRIA_WHISP
 
 **Uninstall** on Windows by removing the managed Tria releases and launcher under `%LOCALAPPDATA%\Tria` and its `bin` entry from your user PATH. On macOS and Linux remove `~/.local/bin/tria` and `~/.local/share/tria-terminal`. Your chat data, provider installations, fonts, editor preferences, and RTK settings remain.
 
+## New Commands & Safeguards
+
+| Command / Feature | What it does |
+| --- | --- |
+| `/verify` | Runs detected test/typecheck/lint/build checks with real exit codes, stale-evidence badges, and a 1-line plain-English failure summary. |
+| `/restore` | Restart-safe disk snapshots (20 points / 25 MiB cap) with project, Git branch, and SHA-256 conflict checks. Exposed as **Undo** in Desktop `Changes`. |
+| `/preview <url-or-cmd>` | Captures a localhost screenshot (auto-starts/stops dev servers when given a command) and renders it inline in Desktop chat. |
+| `/export evidence` | Exports a Markdown report with Node version, lockfile SHA-256 hash, check exit codes, and changed files (no secrets). |
+| `/api list\|add\|test\|remove` | Manages OpenAI-compatible API profiles (15 templates, OS keychain storage, HTTPS-only remote URLs, redirect blocking). Saved profiles appear in `/models` as `api:<name>`. |
+| `/build`, `/fix`, `/ship` | Built-in workflow presets wired straight into slash dispatch. |
+| **Grouped activity & side pane** | Collapses read/search/thinking noise into expandable `Read N files` / `Edited` / `Running` rows (`Ctrl+T` in CLI, click in Desktop). Desktop adds multi-tab file previews and a local `Browser` tab. |
+| **All-provider questions** | Multi-question, multi-select, and free-text `"Write my own answer…"` prompts supported for Codex, Claude, Antigravity, Gemini (`--experimental-acp`), and API / local models (`ask_user` tool). |
+| **Media optimization** | Up to **10 attachments per turn** with automatic `1568px` max-edge image downscaling to cut vision token usage without losing text legibility. |
+| **Local-only privacy mode** | Blocks remote API saves, tests, usage checks, and model entries — allows loopback endpoints only (Ollama, LM Studio, vLLM). |
+| **Multi-hour run guards** | Automatic sleep prevention (`caffeinate -i` / `systemd-inhibit`), per-stage checkpoints (`.tria/run-checkpoint.json`), 2× fail-fast retry breaker, cached `liveDiff()`, and bounded Desktop memory (`MAX_WORKERS = 5`, `MAX_LOG_ENTRIES = 120`, `MAX_LOG_IMAGES = 3`, `LOG_WINDOW = 50`). |
+
 ## Development
 
 ```sh
 npm ci
-npm test
+node --test tests/run-guard.test.mjs tests/safety.test.mjs tests/interaction.test.mjs tests/tests.mjs
+cd desktop && npx tsc --noEmit && npx vite build && npm test
 ```
 
-[Usage guide](docs/usage.md) · [Contributing](CONTRIBUTING.md) · [ISC license](LICENSE)
+### Key modules added
+- `src/core/verify.mjs` — check detection, execution, plain-English failure summaries, and reproducibility evidence export.
+- `src/core/restore.mjs` — disk-backed restart-safe undo with branch & SHA-256 conflict checks.
+- `src/core/safety.mjs` — zero-token secret scanner (masked previews), `.ipynb` cell-only diffing, and blast-radius assessment.
+- `src/core/run-guard.mjs` — atomic stage checkpoints, disjoint fan-out packet builder, fail-fast breaker, and OS sleep guard.
+- `src/core/keychain.mjs` & `src/agents/registry.mjs` — metadata-only profile storage, OS keychain integration, and `localOnly` / HTTPS URL enforcement.
+- `services/tria-onboarding/` — optional free-tier Cloudflare Worker + D1 backend for opt-in anonymous onboarding answers ([setup guide](services/tria-onboarding/README.md)).
+
+[Test plan](TEST-PLAN.md) · [Usage guide](docs/usage.md) · [Contributing](CONTRIBUTING.md) · [ISC license](LICENSE)

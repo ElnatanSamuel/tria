@@ -5,6 +5,8 @@ import path from "node:path";
 import { execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { run } from "../agents/engines.mjs";
+import { claudeRoute } from "../agents/profiles.mjs";
+import { bootstrapWorktree, gitMergeBranch } from "./git-ops.mjs";
 import { policy } from "./project.mjs";
 
 const exec = promisify(execFile);
@@ -53,11 +55,14 @@ export async function runParallel({
   access = "manual",
   signal,
   ask,
+  authorize,
   onStatus,
   permissionGuard,
   execute = run,
   cwd = process.cwd(),
+  branchPrefix = "",
 }) {
+  if (agents?.some(a => (team?.[a]?.a || a) === "api")) throw Error("Parallel worktrees require a native CLI.");
   if (!task?.trim()) throw Error("Use /parallel <task>");
   if (!agents?.length) throw Error("Pick at least one installed agent.");
   if (access === "manual")
@@ -75,10 +80,20 @@ export async function runParallel({
   const worktrees = [];
   try {
     const plan = schedule(agents, team);
+    const createdBranches = [];
     for (const { a, wait } of plan) {
       const dir = path.join(root, a.replace(/[^\w-]/g, "_"));
-      await gitIn(cwd, "worktree", "add", "--detach", dir, base);
-      worktrees.push({ a, dir, wait });
+      const branchName = branchPrefix
+        ? `${branchPrefix}-${a.replace(/[^\w-]/g, "-").toLowerCase()}`
+        : "";
+      if (branchName) {
+        await gitIn(cwd, "worktree", "add", "-b", branchName, dir, base);
+        createdBranches.push(branchName);
+      } else {
+        await gitIn(cwd, "worktree", "add", "--detach", dir, base);
+      }
+      bootstrapWorktree(cwd, dir);
+      worktrees.push({ a, dir, wait, branch: branchName });
     }
     const status = Object.fromEntries(
       plan.map(({ a, wait }) => [
@@ -129,6 +144,26 @@ export async function runParallel({
               ? (spec) => ask({ ...spec, abortOnCancel: false })
               : ask;
             const profile = team?.[a];
+            const provider = profile?.a || a;
+            if (["claude", "free"].includes(provider)) {
+              const route = claudeRoute(cwd);
+              if (route) {
+                const ok = authorize
+                  ? await authorize(provider, route)
+                  : ask
+                    ? (await ask({
+                        title:
+                          "Claude Code · " +
+                          route +
+                          "\nSend this project context through your configured route?",
+                        items: ["Cancel", "Use route"],
+                        abortOnCancel: false,
+                      })) === 1
+                    : false;
+                if (!ok)
+                  throw Error("Blocked unapproved Claude route: " + route);
+              }
+            }
             const mode = profile && !profile.write ? "plan" : access;
             const outbound =
               (profile?.instruction ? profile.instruction + "\n" : "") +
@@ -136,7 +171,7 @@ export async function runParallel({
               "\nWork only inside: " +
               dir;
             const res = await execute(
-              profile?.a || a,
+              provider,
               profile?.model ?? models[a] ?? "",
               outbound,
               [],
@@ -169,7 +204,8 @@ export async function runParallel({
               { cwd: dir, timeout: 20000 },
             );
             const allFiles = names.split("\0").filter(Boolean);
-            const files = allFiles.filter((f) => !policy().blocked(f));
+            const { blocked } = policy();
+            const files = allFiles.filter((f) => !blocked(f));
             const diffArgs = [
               "diff",
               "--no-ext-diff",
@@ -215,6 +251,9 @@ export async function runParallel({
     return {
       ok,
       failed,
+      branches: createdBranches,
+      merge: async (branch, target = "") =>
+        gitMergeBranch(cwd, branch, { target, access }),
       apply: (patch) => {
         if (access === "plan") throw Error("Plan mode cannot apply a patch.");
         if (!patch?.trim()) return;

@@ -4,9 +4,7 @@ import {
   Upload,
   Save,
   Trash2,
-  Copy,
   Download,
-  Play,
   Check,
   X,
   Users,
@@ -212,7 +210,7 @@ export function AgentsStudio({
             <div className="studio-rail-top">
               <button className="studio-btn primary" onClick={() => startNew()}>
                 <Plus />
-                Create agent
+                Create specialist
               </button>
               <button
                 className="studio-btn sm"
@@ -359,17 +357,6 @@ export function AgentsStudio({
                   )}
                   <div className="studio-row">
                     <button
-                      className="studio-btn primary sm"
-                      disabled={locked}
-                      onClick={() => {
-                        close();
-                        run(`/${activeSkill.name} `);
-                      }}
-                    >
-                      <Play />
-                      Use in chat
-                    </button>
-                    <button
                       className="studio-btn sm"
                       onClick={() => startNew(activeSkill.name)}
                     >
@@ -400,37 +387,13 @@ export function AgentsStudio({
                   </div>
                   <div className="studio-row" style={{ gap: 6 }}>
                     {original && (
-                      <>
-                        <button
-                          className="studio-btn sm"
-                          disabled={locked || dirty}
-                          onClick={() => {
-                            close();
-                            run(`/${original} `);
-                          }}
-                        >
-                          <Play style={{ width: 12, height: 12 }} />
-                          Use
-                        </button>
-                        <button
-                          className="studio-btn ghost icon"
-                          title="Duplicate"
-                          onClick={() => {
-                            setOriginal("");
-                            setName(normalizedName + "-copy");
-                            setDirty(true);
-                          }}
-                        >
-                          <Copy />
-                        </button>
-                        <button
-                          className="studio-btn ghost icon"
-                          title="Export JSON"
-                          onClick={handleExport}
-                        >
-                          <Download />
-                        </button>
-                      </>
+                      <button
+                        className="studio-btn ghost icon"
+                        title="Export JSON"
+                        onClick={handleExport}
+                      >
+                        <Download />
+                      </button>
                     )}
                     <button
                       className={`studio-btn sm ${dirty || !original ? "primary" : ""}`}
@@ -559,11 +522,19 @@ export function AgentsStudio({
                 </div>
 
                 {original && (
-                  <div className="studio-row" style={{ marginTop: "auto" }}>
+                  <div
+                    className="studio-row"
+                    style={{
+                      marginTop: "auto",
+                      paddingTop: 12,
+                      borderTop: "1px solid var(--line)",
+                    }}
+                  >
                     {confirmDelete ? (
                       <>
                         <button className="studio-btn danger sm" onClick={remove}>
-                          Confirm delete /{original}
+                          <Trash2 />
+                          Confirm delete
                         </button>
                         <button className="studio-btn sm" onClick={() => setConfirmDelete(false)}>
                           Cancel
@@ -571,12 +542,11 @@ export function AgentsStudio({
                       </>
                     ) : (
                       <button
-                        className="studio-btn ghost sm"
-                        style={{ color: "#ff9c96" }}
+                        className="studio-btn danger sm"
                         onClick={() => setConfirmDelete(true)}
                       >
-                        <Trash2 style={{ width: 13, height: 13 }} />
-                        Delete /{original}
+                        <Trash2 />
+                        Delete specialist
                       </button>
                     )}
                   </div>

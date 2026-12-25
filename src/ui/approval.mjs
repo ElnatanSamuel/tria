@@ -1,3 +1,5 @@
+import { explainCommand } from "../core/explain.mjs";
+
 // Collapse only simple find listings. Never rewrite what is sent to a provider.
 export function commandPreview(command) {
   const listing =
@@ -63,12 +65,20 @@ export function approvalView({ title, details = "" }, full = false) {
     delete data.input;
   if (data.command === command) delete data.command;
   const preview = commandPreview(command);
+  const explanation = explainCommand(command);
   const extra = Object.entries(data).map(
     ([key, value]) => JSON.stringify(key) + "  " + JSON.stringify(value),
   );
   return {
     title,
-    details: ["$ " + (full ? command : preview), ...extra].join("\n"),
+    details: [
+      ...(explanation.classified
+        ? [`[${explanation.risk}] ${explanation.summary}`]
+        : []),
+      "$ " + (full ? command : preview),
+      ...extra,
+    ].join("\n"),
+    explanation,
     expandable: preview !== command,
   };
 }

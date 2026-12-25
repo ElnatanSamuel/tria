@@ -1,0 +1,12 @@
+{
+  "name": "tria-onboarding",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:init": "wrangler d1 execute tria-onboarding-db --remote --file=./schema.sql",
+    "db:stats": "wrangler d1 execute tria-onboarding-db --remote --command \"SELECT role, source, COUNT(*) as n FROM onboarding GROUP BY role, source ORDER BY n DESC;\""
+  }
+}

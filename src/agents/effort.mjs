@@ -59,6 +59,7 @@ export async function agyModels() {
   });
 }
 export async function levels(a, model = "") {
+  if (a === "api") return ["low", "medium", "high"];
   if (a === "codex") return codexLevels(await codexModels(), model);
   if (a === "agy") return agyLevels(await agyModels(), model);
   if (!["claude", "free", "gemini"].includes(a)) return [];

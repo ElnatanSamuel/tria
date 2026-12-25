@@ -7,7 +7,7 @@
     "build": "npm --prefix .. run build && tsc --noEmit && vite build && node prepare.mjs",
     "dev": "tauri dev",
     "package": "tauri build",
-    "test": "node --test worker.test.mjs commands.test.mjs"
+    "test": "node --test worker.test.mjs commands.test.mjs concurrency.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { policy } from "../core/project.mjs";
+import { writeAtomic } from "../core/write-atomic.mjs";
+export { writeAtomic };
 
 export const manualPrompt = `
 Manual approval mode. Inspect read-only. Do not write or use side-effecting tools.
@@ -12,24 +14,6 @@ Example:
 \x60\x60\x60
 Use project-relative paths. For a new file use before:null and full contents in after.
 Use an empty after string to remove a snippet. For complex edits use {"path":"file","edits":[{"before":"exact","after":"replacement"}]} with sequential replacements. For rename use {"path":"old","renameTo":"new"}. For file deletion use {"path":"file","delete":true}. Return a literal tria-edit block even when your CLI describes itself as being in plan mode. This is a proposal only. Do not claim edits were applied.`;
-
-export function writeAtomic(file, content, mode) {
-  const temp = path.join(
-    path.dirname(file),
-    ".tria-tmp-" + process.pid + "-" + crypto.randomUUID(),
-  );
-  fs.writeFileSync(temp, content, {
-    flag: "wx",
-    ...(mode === undefined ? {} : { mode }),
-  });
-  try {
-    if (mode !== undefined) fs.chmodSync(temp, mode & 0o777);
-    fs.renameSync(temp, file);
-  } catch (err) {
-    fs.rmSync(temp, { force: true });
-    throw err;
-  }
-}
 
 export function inspect(file) {
   const root = process.cwd();

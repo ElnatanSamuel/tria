@@ -12,6 +12,7 @@ export const modes = {
   full: "Full access · bypass native approval checks",
 };
 export function supported(a) {
+  if (a === "api") return ["plan", "manual"];
   if (a === "gemini") return ["manual", "plan", "edits", "full"];
   return Object.keys(modes);
 }
@@ -388,6 +389,15 @@ function splitLiteralArgs(rest) {
   return args;
 }
 
+function isBlockedArgTarget(target, blocked) {
+  if (blocked(target)) return true;
+  try {
+    return fs.existsSync(target) && blocked(fs.realpathSync(target));
+  } catch {
+    return false;
+  }
+}
+
 function hasBlockedArg(args, { skipFirst = false, gitRef = false } = {}) {
   const { blocked } = policy();
   let opts = true;
@@ -404,7 +414,7 @@ function hasBlockedArg(args, { skipFirst = false, gitRef = false } = {}) {
         const expanded = val.startsWith("~/")
           ? `${os.homedir()}/${val.slice(2)}`
           : val;
-        if (expanded && blocked(expanded)) return true;
+        if (expanded && isBlockedArgTarget(expanded, blocked)) return true;
       }
       continue;
     }
@@ -412,10 +422,10 @@ function hasBlockedArg(args, { skipFirst = false, gitRef = false } = {}) {
     const target = a.startsWith("~/")
       ? `${os.homedir()}/${a.slice(2)}`
       : a;
-    if (blocked(target)) return true;
+    if (isBlockedArgTarget(target, blocked)) return true;
     if (gitRef && target.includes(":")) {
       const refPath = target.slice(target.lastIndexOf(":") + 1);
-      if (refPath && blocked(refPath)) return true;
+      if (refPath && isBlockedArgTarget(refPath, blocked)) return true;
     }
   }
   return false;
@@ -483,7 +493,8 @@ export function readCommand(command) {
     return Boolean(
       args &&
       args.length &&
-      ["-v", "--version", "ls", "list", "view", "info"].includes(args[0]),
+      ["-v", "--version", "ls", "list"].includes(args[0]) &&
+      !hasBlockedArg(args),
     );
   }
   if (base === "ctags") {
@@ -547,7 +558,10 @@ export function readCommand(command) {
   let at = binary.length,
     options = true,
     needsValue = false,
-    search = false;
+    search = false,
+    recursiveGrep = false,
+    rgHidden = false,
+    rgFiles = false;
   const pathArgs = [];
   let explicitPattern = false;
   while (at < command.length) {
@@ -581,6 +595,7 @@ export function readCommand(command) {
       continue;
     }
     if (grep) {
+      if (arg === "--recursive" || /^-[^-]*[rR]/.test(arg)) recursiveGrep = true;
       if (
         !grepFlags.has(arg) &&
         !/^-[rRnhiIsFwxlcoHEGvqaL]+$/.test(arg) &&
@@ -593,13 +608,35 @@ export function readCommand(command) {
     if (arg === "--files") {
       search = true;
       explicitPattern = true;
+      rgFiles = true;
     }
+    if (arg === "--hidden") rgHidden = true;
     if (
       !searchFlags.has(arg) &&
       !/^-[niIsSFwxlcoUHN]+$/.test(arg) &&
       !/^-[ABCm]\d+$/.test(arg)
     )
       return false;
+  }
+  if (!grep && rgHidden && !rgFiles) return false;
+  if (grep && recursiveGrep) {
+    const targets = pathArgs.slice(explicitPattern ? 0 : 1);
+    const cwd = fs.realpathSync(process.cwd());
+    const broad =
+      !targets.length ||
+      targets.some((t) => {
+        try {
+          const target = t.startsWith("~/")
+            ? `${os.homedir()}/${t.slice(2)}`
+            : t;
+          const resolved = path.resolve(target);
+          const rel = path.relative(cwd, resolved);
+          return !rel || rel.startsWith("..") || path.isAbsolute(rel);
+        } catch {
+          return true;
+        }
+      });
+    if (broad) return false;
   }
   return (
     search &&

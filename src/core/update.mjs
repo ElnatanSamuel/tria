@@ -18,13 +18,14 @@ export async function updateInstall(arg, ask) {
   );
   if (pkg.name !== "tria" || !fs.existsSync(path.join(dir, installer)))
     throw Error("Choose an extracted Tria release.");
+  const safeVersion = String(pkg.version || "").replace(/[\x00-\x1f\x7f]/g, "");
   if (
     (await ask({
       title:
         "Build and run " + installer + " from " +
         dir +
         " · " +
-        pkg.version +
+        safeVersion +
         "? Only continue with trusted source.",
       items: ["Cancel", "Install this release"],
     })) !== 1

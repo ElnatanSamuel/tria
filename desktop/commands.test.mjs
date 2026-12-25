@@ -183,3 +183,75 @@ test("RTK detection checks each provider's own hook and respects custom homes", 
   hook(".gemini/config/plugins/rtk/hooks.json","rtk hook claude");
   assert.deepEqual(rtkConnections(home,{}),["gemini"]);
 });
+
+test("Studio security guards reject unsafe model/effort, plan-mode MCP edits, busy revokes/rules, and outside links", async (t) => {
+  const { handleStudioAction } = await import("../src/ui/studio.mjs");
+  const { openEditor } = await import("../src/ui/links.mjs");
+  const results = [];
+  const call = async (msg, overrides = {}) => {
+    await handleStudioAction(
+      { id: results.length + 1, ...msg },
+      {
+        db: { choices: {}, efforts: {}, recent: {}, roles: {}, flows: {}, sessions: [] },
+        library: { flows: {}, refresh() {}, save() {} },
+        agent: "codex",
+        access: "plan",
+        busy: false,
+        loadedSkills: new Map(),
+        installed: ["codex"],
+        session: { turns: [], notes: "", pins: [] },
+        permissionGuard: { revoke() {}, clearAll() {}, grant() {}, list: () => ({ session: [], always: [] }) },
+        safeSave() {},
+        save() {},
+        rememberChoice() {},
+        changeMode() {},
+        switchTo() {},
+        setAuto() {},
+        refreshFlows() {},
+        redraw() {},
+        emitResult: (r) => results.push(r),
+        emitStudio() {},
+        ...overrides,
+      },
+    );
+    return results.at(-1);
+  };
+
+  let res = await call({ action: "settings.update", patch: { model: "--yolo" } });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /Invalid model ID/);
+
+  res = await call({ action: "settings.update", patch: { model: "ok-model", effort: "123!" } });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /Invalid effort/);
+
+  res = await call({ action: "settings.update", patch: { role: { role: "plan", a: "codex", model: "-bad", effort: "low" } } });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /Invalid model ID/);
+
+  res = await call({ action: "mcp.add", provider: "codex", name: "docs", url: "https://example.com/mcp" });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /Plan mode/);
+
+  res = await call({ action: "mcp.remove", provider: "codex", name: "docs" });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /Plan mode/);
+
+  res = await call({ action: "approvals.revoke", scope: "session", key: "cmd:ls" }, { access: "manual", busy: true });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /current task/);
+
+  res = await call({ action: "approvals.clear" }, { access: "manual", busy: true });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /current task/);
+
+  res = await call({ action: "rule.write", name: "TRIA.md", content: "hi", original: null }, { access: "manual", busy: true });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /Finish the task/);
+
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "tria-outside-"));
+  const outsideFile = path.join(outsideDir, "note.txt");
+  fs.writeFileSync(outsideFile, "hello");
+  t.after(() => fs.rmSync(outsideDir, { recursive: true, force: true }));
+  await assert.rejects(() => openEditor(outsideFile), /outside the current workspace/);
+});
